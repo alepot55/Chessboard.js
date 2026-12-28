@@ -15,8 +15,8 @@ Paul Morphy's last move, Paris 1858: the green dots are where the rook can go, a
 
 ```html
 <!doctype html>
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@alepot55/chessboardjs@2.3.0/dist/chessboard.css">
-<script src="https://cdn.jsdelivr.net/npm/@alepot55/chessboardjs@2.3.0/dist/chessboard.iife.js"></script>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@alepot55/chessboardjs@2.4.0/dist/chessboard.css">
+<script src="https://cdn.jsdelivr.net/npm/@alepot55/chessboardjs@2.4.0/dist/chessboard.iife.js"></script>
 
 <div id="board"></div>
 <p id="said">Click the rook, then the square at the top of its column.</p>
@@ -25,10 +25,10 @@ Paul Morphy's last move, Paris 1858: the green dots are where the rook can go, a
   const board = new Chessboard({
     id: "board",
     size: 400,
-    piecesPath: "https://cdn.jsdelivr.net/npm/@alepot55/chessboardjs@2.3.0/assets/themes/default",
+    piecesPath: "https://cdn.jsdelivr.net/npm/@alepot55/chessboardjs@2.4.0/assets/themes/default",
     position: "1n2kb1r/p4ppp/4q3/4p1B1/4P3/8/PPP2PPP/2KR4 w k - 0 17",
-    whiteSquare: "#c4c4c4", // these two are swapped on purpose: see "Known bugs in 2.3.0"
-    blackSquare: "#f4f4f4",
+    whiteSquare: "#f4f4f4",
+    blackSquare: "#c4c4c4",
     hintColor: "#00854a",
     onMoveEnd: (move) => {
       document.getElementById("said").textContent = move.san + (board.isCheckmate() ? ", checkmate" : "")
@@ -56,7 +56,7 @@ board.getLegalMoves("g8").map((move) => move.san) // ["Nh6", "Nf6"]
 board.turn() // "b"
 ```
 
-The page needs an element with that `id`, and `public` stands for the folder your bundler serves as it is. The package loads as an ES module or with the script tag above; `require()` fails in Node.
+The page needs an element with that `id`, and `public` stands for the folder your bundler serves as it is. The package loads as an ES module, with `require()`, or with the script tag above.
 
 ## Pieces
 
@@ -73,39 +73,20 @@ The package has two sets, in `assets/themes/default` and `assets/themes/alepot`.
 
 | It does | It does not |
 | --- | --- |
-| Moves by two clicks, by dragging with a mouse, and from code | Play against you: it has the rules, no engine |
+| Moves by two clicks or taps, by dragging with a mouse, and from code | Drag a piece with a finger: tap it, then the square |
+| Marks a square from code | Play against you: it has the rules, no engine |
 | Castling, en passant, and a choice of piece on promotion | Work from the keyboard or name its pieces to a screen reader |
 | Check, checkmate, stalemate and the other draws | Write the coordinates along the edge |
 | Undo, redo, FEN, PGN, and the legal moves of a square | Follow a container that changes size: call `resizeBoard(400)` |
 | Either side at the bottom, your own colours and pieces | Give two boards on one page different sizes or colours |
 
-## Known bugs in 2.3.0
+## Coming from 2.3.0
 
-**A tap counts twice.** On a touch screen a piece is picked up and put down at once. Until this is fixed, let only the click through. Pieces do not follow a finger: tap the piece, then the square.
+**The two colours are now the right way round.** In 2.3.0 a1 came out light, and on a chess board it is dark. If your page passed `whiteSquare` and `blackSquare` swapped to make up for it, swap them back.
 
-```js
-const element = document.getElementById("board")
-element.addEventListener(
-  "touchstart",
-  (event) => event.stopPropagation(),
-  { capture: true, passive: true },
-)
-```
+**A tap counts once.** A page that stopped `touchstart` on the board can let it through again.
 
-**The two colours are the wrong way round.** a1 comes out light, and on a chess board it is dark. Pass them swapped: `whiteSquare: "#b58863"` and `blackSquare: "#f0d9b5"`.
-
-<details>
-<summary><b>Seven smaller ones, and what to do instead</b></summary>
-
-- A move played from code right after `new Chessboard()` makes the pieces come in one by one, for three seconds. Give that move `{ animate: false }`.
-- `onChange` is never called. `onMoveEnd` reports the moves made by hand.
-- `loadPgn()` reads the game and leaves the pieces where they were. Call `forceSync()` after it.
-- `getConfig()`, `setConfig()`, `Chessboard.destroyInstance()` and `Chessboard.destroyAll()` throw. Call `destroy()` on the board and make a new one.
-- `highlight()` and `dehighlight()` do nothing.
-- `mode: "creative"` and `dropOffBoard: "trash"` throw as soon as they are used. Set up a position with `putPiece()` and `removePiece()`.
-- `clickable: false` also ends dragging, after the first plain click on a piece. For a board that only shows a position, use `movableColors: "none"`.
-
-</details>
+Everything else that changed is in [CHANGELOG.md](CHANGELOG.md).
 
 ## Reference
 
@@ -141,13 +122,15 @@ Those that move pieces take `{ animate: false }` as last argument.
 | `turn()` | `"w"` or `"b"` |
 | `isGameOver()`, `isCheckmate()`, `isDraw()`, `inCheck()` | `true` or `false` |
 | `isStalemate()`, `isThreefoldRepetition()`, `isInsufficientMaterial()`, `isDrawByFiftyMoves()` | Which draw it is |
-| `pgn()`, `loadPgn(pgn)` | The game as PGN |
+| `pgn()`, `loadPgn(pgn)` | The game as PGN. One that cannot be read throws |
 | `game()` | The chess.js object under the board |
 
 | Board | |
 | --- | --- |
 | `flipBoard()`, `setOrientation("b")`, `getOrientation()` | The side at the bottom |
 | `resizeBoard(500)` | Pixels, 50 to 3000 |
+| `highlight("e4")`, `dehighlight("e4")` | Marks a square until the next move or selection |
+| `getConfig()`, `setConfig({ hints: false })` | The options, and some of them changed. A wrong value throws and changes nothing |
 | `rebuild()` | Draws the board again from its options. The game is lost |
 | `destroy()` | Empties the element and lets go of it |
 
@@ -165,10 +148,10 @@ Each one with its default.
 | Board | |
 | --- | --- |
 | `id` | The `id` of the element. Required |
-| `position: "start"` | `"start"`, a FEN, or `{ e1: "kw", e8: "kb" }`. An object works with white at the bottom only |
+| `position: "start"` | `"start"`, a FEN, or `{ e1: "kw", e8: "kb" }` |
 | `orientation: "w"` | `"w"` or `"b"`, the side at the bottom |
 | `size: "auto"` | Pixels, 50 to 2000, or the size of the element when the board is made |
-| `piecesPath` | A folder of 12 files. A function or an object that turns `"qw"` into an address works too, except for the pieces offered on promotion |
+| `piecesPath` | A folder of 12 files. A function or an object that turns `"qw"` into an address works too |
 | `ratio: 0.9` | The part of its square a piece fills |
 
 Left out, `piecesPath` is `"../assets/themes/default"`, seen from the page.
@@ -176,6 +159,8 @@ Left out, `piecesPath` is `"../assets/themes/default"`, seen from the page.
 | By hand | |
 | --- | --- |
 | `movableColors: "both"` | `"w"`, `"b"`, `"both"` or `"none"` |
+| `mode: "normal"` | `"creative"` lets a hand put any piece on any square, to set up a position. The turn stays as it is |
+| `dropOffBoard: "snapback"` | A piece let go outside the board goes back. `"trash"` takes it away |
 | `draggable: true` | Moves by dragging |
 | `clickable: true` | Moves by two clicks |
 | `hints: true` | Legal moves under the pointer. A selected piece shows them in any case |
@@ -208,20 +193,21 @@ When several pieces move from code, each starts `simultaneousAnimationDelay` aft
 
 `whiteSquare`, `blackSquare`, `hintColor` and `highlight` take hex, `rgb(0, 0, 0)` or a basic name such as `white`; the others take any CSS colour.
 
-These are accepted and change nothing in 2.3.0: `onlyLegalMoves`, `moveHighlight`, `overHighlight`, `dragStyle`, `dragScale`, `dragOpacity`, `snapbackEasing`, `dropCenterTime`, `dropCenterAnimation`, `fadeTime`, `fadeAnimation`, `moveAnimation`.
+These are accepted and change nothing: `onlyLegalMoves`, `moveHighlight`, `overHighlight`, `dragStyle`, `dragScale`, `dragOpacity`, `snapbackEasing`, `dropCenterTime`, `dropCenterAnimation`, `fadeTime`, `fadeAnimation`, `moveAnimation`.
 
 </details>
 
 <details>
 <summary><b>Callbacks</b></summary>
 
-They hear what a hand does. A move made from code calls none of them.
+`onChange` hears every new position. The others hear what a hand does, and a move made from code calls none of them.
 
 | Callback | When |
 | --- | --- |
 | `onMove(move)` | A legal move is about to be played. Return `true` to let it through, `false` to refuse it. The squares are `move.from.id` and `move.to.id` |
-| `onMoveEnd(move)` | It has been played: `move.san`, `move.from`, `move.to` |
-| `onDragStart(square, piece)` | A piece leaves its square |
+| `onMoveEnd(move)` | It has been played: `move.san`, `move.from`, `move.to`. No `san` with `mode: "creative"` |
+| `onChange(fen)` | The position is not the one of before, whatever changed it |
+| `onDragStart(square, piece)` | A piece leaves its square. Return `false` to keep it there |
 | `onDragMove(from, to, piece)` | It moves over the board. `to` is `null` outside it |
 | `onDrop(from, to, piece)` | It is let go |
 | `onSnapbackEnd(square, piece)` | The move was refused and the piece goes back |
@@ -243,7 +229,7 @@ const board = Chessboard.fromTemplate("board", "puzzle", { piecesPath: "/pieces"
 | `tournament` | 500 | The same, clicks only, no legal moves under the pointer |
 | `demo` | `auto` | Not to be moved by hand |
 
-`Chessboard.create("board", options)` does it without a name. `Chessboard.getInstance("board")` and `Chessboard.listInstances()` find the boards made in these two ways.
+`Chessboard.create("board", options)` does it without a name. `Chessboard.getInstance("board")` and `Chessboard.listInstances()` find the boards made in these two ways, `Chessboard.destroyInstance("board")` and `Chessboard.destroyAll()` take them down.
 
 </details>
 
@@ -258,13 +244,13 @@ npm test
 npm run build
 ```
 
-The tests run in jsdom. The build writes the four scripts in `dist`, and not `dist/chessboard.css`: that is `board.css`, `pieces.css` and `animations.css` of `src/styles`, one after the other.
+The tests run in jsdom. The build writes the four scripts and the stylesheet in `dist`.
 
 </details>
 
 ## Licence
 
-ISC, by [Alessandro Potenza](https://alepot55.github.io/alepot55/).
+[ISC](LICENSE), by [Alessandro Potenza](https://alepot55.github.io/alepot55/).
 
 The rules are a copy of [chess.js](https://github.com/jhlywa/chess.js) by Jeff Hlywa, under the BSD 2-Clause licence, which stands at the top of `src/utils/chess.js`. The `default` pieces are drawings by [Colin M.L. Burnett](https://en.wikipedia.org/wiki/User:Cburnett) from Wikimedia Commons.
 

@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-Chessboard.js is an interactive JavaScript chessboard library (v2.2.1) published as `@alepot55/chessboardjs`. It uses chess.js for move validation and rules enforcement.
+Chessboard.js is an interactive JavaScript chessboard library published as `@alepot55/chessboardjs`. The rules are a copy of chess.js in `src/utils/chess.js`, used for move validation and rules enforcement.
 
 ## Commands
 
@@ -62,9 +62,10 @@ The codebase follows a service-oriented facade pattern with four layers:
 
 Rollup generates four formats in `dist/`:
 - `chessboard.esm.js` - ES Modules
-- `chessboard.cjs.js` - CommonJS
+- `chessboard.cjs` - CommonJS
 - `chessboard.umd.js` - UMD
 - `chessboard.iife.js` - IIFE (browsers)
+- `chessboard.css` - the stylesheets of `src/styles`, one after the other
 
 ## Public API Categories
 

@@ -199,6 +199,13 @@ const DEFAULT_CONFIG = Object.freeze({
     hintColor: '#ababaa'
 });
 
+/** Options that a method of the board can change while it is up */
+const CHANGED_BY_METHODS = [
+    'orientation', 'size', 'flipMode', 'animationStyle', 'simultaneousAnimationDelay', 'moveStyle',
+    'moveTime', 'moveEasing', 'moveArcHeight', 'captureStyle', 'captureTime', 'appearanceStyle',
+    'appearanceTime', 'landingEffect', 'landingDuration'
+];
+
 /**
  * Configuration management class for Chessboard.js
  * Handles validation, normalization, and CSS property management
@@ -219,6 +226,7 @@ class ChessboardConfig {
 
         // Merge with defaults
         const config = this._mergeWithDefaults(settings);
+        this._settings = config;
 
         // Process and validate configuration
         this._processConfiguration(config);
@@ -615,6 +623,7 @@ class ChessboardConfig {
      */
     toObject() {
         return {
+            id: this.id_div,
             id_div: this.id_div,
             position: this.position,
             orientation: this.orientation,
@@ -669,16 +678,14 @@ class ChessboardConfig {
             throw new ConfigurationError('Updates must be an object', 'updates', updates);
         }
 
-        // Validate updates
-        this._validationService.validateConfig(updates);
+        // Start from what was given, and from what the board's own methods changed since
+        const current = {};
+        for (const key of CHANGED_BY_METHODS) current[key] = this[key];
 
-        // Apply updates
-        const newConfig = Object.assign({}, this.toObject(), updates);
-
-        // Re-process configuration
-        this._processConfiguration(newConfig);
-        this._setCSSProperties(newConfig);
-        this._configureModeSettings();
+        // All or nothing: an invalid value throws here and leaves this configuration as it was
+        const next = new ChessboardConfig({ ...this._settings, ...current, ...updates, id: this.id_div });
+        this._validationService.destroy();
+        Object.assign(this, next);
 
         return this;
     }

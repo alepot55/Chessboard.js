@@ -22,7 +22,7 @@ class Square {
     }
 
     isWhite() {
-        return (this.row + this.col) % 2 === 0;
+        return (this.row + this.col) % 2 !== 0; // a1, 1 + 1, is dark
     }
 
     getId() {

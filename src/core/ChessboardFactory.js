@@ -348,7 +348,7 @@ export class ChessboardFactory {
     /**
      * Cleans up factory resources
      */
-    destroy() {
+    dispose() {
         this.destroyAll();
         this.validationService.destroy();
         this.performanceMonitor.destroy();

@@ -173,6 +173,10 @@ export class MoveService {
         const game = this.positionService.getGame();
         if (!game) return null;
         
+        if (!this.config.onlyLegalMoves) {
+            return this._placeFreely(game, move);
+        }
+
         const moveOptions = {
             from: move.from.id,
             to: move.to.id
@@ -183,6 +187,22 @@ export class MoveService {
         }
 
         return game.move(moveOptions);
+    }
+
+    /**
+     * Carries a piece to any square, whatever the rules say. The turn stays as it is
+     * @private
+     * @param {Chess} game - The chess.js game
+     * @param {Move} move - Move to execute
+     * @returns {Object} The move: like the one of chess.js, with no san
+     */
+    _placeFreely(game, move) {
+        const from = move.from.id;
+        const to = move.to.id;
+        const captured = game.get(to);
+        const { type, color } = game.remove(from);
+        game.put({ type, color }, to);
+        return { from, to, color, piece: type, ...(captured && { captured: captured.type }) };
     }
 
     /**
@@ -432,16 +452,13 @@ export class MoveService {
      * @returns {string} Path to piece asset
      */
     _getPiecePathForPromotion(pieceId) {
-        // This would typically use the PieceService
-        // For now, we'll use a simple implementation
         const { piecesPath } = this.config;
         
         if (typeof piecesPath === 'string') {
             return `${piecesPath}/${pieceId}.svg`;
         }
         
-        // Fallback for other path types
-        return `assets/pieces/${pieceId}.svg`;
+        return typeof piecesPath === 'function' ? piecesPath(pieceId) : piecesPath[pieceId];
     }
 
     /**
@@ -480,7 +497,7 @@ export class MoveService {
      * @returns {boolean} True if move is castle
      */
     isCastle(gameMove) {
-        return gameMove && (gameMove.isKingsideCastle() || gameMove.isQueensideCastle());
+        return Boolean(gameMove?.isKingsideCastle?.() || gameMove?.isQueensideCastle?.());
     }
 
     /**
@@ -519,7 +536,7 @@ export class MoveService {
      * @returns {boolean} True if move is en passant
      */
     isEnPassant(gameMove) {
-        return gameMove && gameMove.isEnPassant();
+        return Boolean(gameMove?.isEnPassant?.());
     }
 
     /**

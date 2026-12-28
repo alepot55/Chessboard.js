@@ -1215,6 +1215,13 @@ const DEFAULT_CONFIG$1 = Object.freeze({
     hintColor: '#ababaa'
 });
 
+/** Options that a method of the board can change while it is up */
+const CHANGED_BY_METHODS = [
+    'orientation', 'size', 'flipMode', 'animationStyle', 'simultaneousAnimationDelay', 'moveStyle',
+    'moveTime', 'moveEasing', 'moveArcHeight', 'captureStyle', 'captureTime', 'appearanceStyle',
+    'appearanceTime', 'landingEffect', 'landingDuration'
+];
+
 /**
  * Configuration management class for Chessboard.js
  * Handles validation, normalization, and CSS property management
@@ -1235,6 +1242,7 @@ class ChessboardConfig {
 
         // Merge with defaults
         const config = this._mergeWithDefaults(settings);
+        this._settings = config;
 
         // Process and validate configuration
         this._processConfiguration(config);
@@ -1631,6 +1639,7 @@ class ChessboardConfig {
      */
     toObject() {
         return {
+            id: this.id_div,
             id_div: this.id_div,
             position: this.position,
             orientation: this.orientation,
@@ -1685,16 +1694,14 @@ class ChessboardConfig {
             throw new ConfigurationError('Updates must be an object', 'updates', updates);
         }
 
-        // Validate updates
-        this._validationService.validateConfig(updates);
+        // Start from what was given, and from what the board's own methods changed since
+        const current = {};
+        for (const key of CHANGED_BY_METHODS) current[key] = this[key];
 
-        // Apply updates
-        const newConfig = Object.assign({}, this.toObject(), updates);
-
-        // Re-process configuration
-        this._processConfiguration(newConfig);
-        this._setCSSProperties(newConfig);
-        this._configureModeSettings();
+        // All or nothing: an invalid value throws here and leaves this configuration as it was
+        const next = new ChessboardConfig({ ...this._settings, ...current, ...updates, id: this.id_div });
+        this._validationService.destroy();
+        Object.assign(this, next);
 
         return this;
     }
@@ -1717,7 +1724,6 @@ class Piece {
         this.id = this.getId();
         this.src = src;
         this.element = this.createElement(src, opacity);
-        console.debug(`[Piece] Constructed: ${this.id}`);
         this.check();
     }
 
@@ -1738,9 +1744,9 @@ class Piece {
         return element;
     }
 
-    visible() { if (this.element) { this.element.style.opacity = 1; console.debug(`[Piece] visible: ${this.id}`); } }
+    visible() { if (this.element) { this.element.style.opacity = 1; } }
 
-    invisible() { if (this.element) { this.element.style.opacity = 0; console.debug(`[Piece] invisible: ${this.id}`); } }
+    invisible() { if (this.element) { this.element.style.opacity = 0; } }
 
     /**
      * Updates the piece image source
@@ -1761,7 +1767,7 @@ class Piece {
      * @param {Function} [callback] - Callback when transformation is complete
      */
     transformTo(newType, newSrc, duration = 200, callback = null) {
-        if (!this.element) { console.debug(`[Piece] transformTo: ${this.id} - element is null`); if (callback) callback(); return; }
+        if (!this.element) { if (callback) callback(); return; }
         const element = this.element;
         element.src;
 
@@ -1790,7 +1796,7 @@ class Piece {
             });
 
             scaleDownAnimation.onfinish = () => {
-                if (!this.element) { console.debug(`[Piece] transformTo.scaleDown.onfinish: ${this.id} - element is null`); if (callback) callback(); return; }
+                if (!this.element) { if (callback) callback(); return; }
                 // Change the piece type and source at the smallest scale
                 this.type = newType;
                 this.id = this.getId();
@@ -1806,7 +1812,7 @@ class Piece {
                 });
 
                 scaleUpAnimation.onfinish = () => {
-                    if (!this.element) { console.debug(`[Piece] transformTo.scaleUp.onfinish: ${this.id} - element is null`); if (callback) callback(); return; }
+                    if (!this.element) { if (callback) callback(); return; }
                     // Reset transform and remove transformation class
                     element.style.transform = '';
                     element.style.opacity = '';
@@ -1821,7 +1827,6 @@ class Piece {
                         element.classList.remove('transform-complete');
                     }, 400);
 
-                    console.debug(`[Piece] transformTo complete: ${this.id}`);
                     if (callback) callback();
                 };
             };
@@ -1832,7 +1837,7 @@ class Piece {
             element.style.opacity = '0.7';
 
             setTimeout(() => {
-                if (!this.element) { console.debug(`[Piece] transformTo (fallback): ${this.id} - element is null`); if (callback) callback(); return; }
+                if (!this.element) { if (callback) callback(); return; }
                 // Change the piece
                 this.type = newType;
                 this.id = this.getId();
@@ -1846,7 +1851,7 @@ class Piece {
                 element.style.opacity = '1';
 
                 setTimeout(() => {
-                    if (!this.element) { console.debug(`[Piece] transformTo (fallback, cleanup): ${this.id} - element is null`); if (callback) callback(); return; }
+                    if (!this.element) { if (callback) callback(); return; }
                     // Clean up
                     element.style.transition = '';
                     element.style.transform = '';
@@ -1860,7 +1865,6 @@ class Piece {
                         element.classList.remove('transform-complete');
                     }, 400);
 
-                    console.debug(`[Piece] transformTo complete (fallback): ${this.id}`);
                     if (callback) callback();
                 }, halfDuration);
             }, halfDuration);
@@ -1987,16 +1991,15 @@ class Piece {
         let opacity = 0;
         let piece = this;
         let fade = function () {
-            if (!piece.element) { console.debug(`[Piece] fadeIn: ${piece.id} - element is null`); if (callback) callback(); return; }
+            if (!piece.element) { if (callback) callback(); return; }
             let elapsed = performance.now() - start;
             opacity = transition_f(elapsed, duration, speed);
             piece.element.style.opacity = opacity;
             if (elapsed < duration) {
                 requestAnimationFrame(fade);
             } else {
-                if (!piece.element) { console.debug(`[Piece] fadeIn: ${piece.id} - element is null (end)`); if (callback) callback(); return; }
+                if (!piece.element) { if (callback) callback(); return; }
                 piece.element.style.opacity = 1;
-                console.debug(`[Piece] fadeIn complete: ${piece.id}`);
                 if (callback) callback();
             }
         };
@@ -2008,7 +2011,7 @@ class Piece {
         let opacity = 1;
         let piece = this;
         let fade = function () {
-            if (!piece.element) { console.debug(`[Piece] fadeOut: ${piece.id} - element is null`); if (callback) callback(); return; }
+            if (!piece.element) { if (callback) callback(); return; }
             let elapsed = performance.now() - start;
             opacity = 1 - transition_f(elapsed, duration, speed);
             piece.element.style.opacity = opacity;
@@ -2115,7 +2118,7 @@ class Piece {
     }
 
     setDrag(f) {
-        if (!this.element) { console.debug(`[Piece] setDrag: ${this.id} - element is null`); return; }
+        if (!this.element) { return; }
         
         // Remove any existing drag handlers first
         if (this._dragHandler) {
@@ -2127,11 +2130,9 @@ class Piece {
         // Use the drag function directly without timeout
         this._dragHandler = f;
         this.element.addEventListener('mousedown', this._dragHandler);
-        console.debug(`[Piece] setDrag: ${this.id}`);
     }
 
     destroy() {
-        console.debug(`[Piece] Destroy: ${this.id}`);
         
         // Remove all event listeners
         if (this.element) {
@@ -2170,7 +2171,6 @@ class Piece {
      */
     translate(to, duration, transition_f, speed, callback = null, options = {}) {
         if (!this.element) {
-            console.debug(`[Piece] translate: ${this.id} - element is null`);
             if (callback) callback();
             return;
         }
@@ -2502,7 +2502,7 @@ class Square {
     }
 
     isWhite() {
-        return (this.row + this.col) % 2 === 0;
+        return (this.row + this.col) % 2 !== 0; // a1, 1 + 1, is dark
     }
 
     getId() {
@@ -2961,8 +2961,6 @@ class BoardService {
      * @throws {DOMError} When the container element cannot be found
      */
     buildBoard() {
-        console.log('BoardService.buildBoard: Looking for element with ID:', this.config.id_div);
-
         this.element = document.getElementById(this.config.id_div);
         if (!this.element) {
             throw new DOMError(ERROR_MESSAGES.invalid_id_div + this.config.id_div, this.config.id_div);
@@ -3227,11 +3225,9 @@ class CoordinateService {
         const col = Math.floor(x / squareWidth);
         const row = Math.floor(y / squareHeight);
         
-        try {
-            return this.getSquareID(row, col);
-        } catch (error) {
-            return null;
-        }
+        // What is on the screen decides, not the orientation: flipMode "none" keeps the two apart
+        const flipped = boardElement.classList.contains('flipped');
+        return flipped ? BOARD_LETTERS[7 - col] + (row + 1) : BOARD_LETTERS[col] + (8 - row);
     }
 
     /**
@@ -4326,14 +4322,13 @@ class EventService {
         square.element.addEventListener('mouseover', throttledHover);
         square.element.addEventListener('mouseout', throttledLeave);
         square.element.addEventListener('click', handleClick);
-        square.element.addEventListener('touchstart', handleClick);
+        // No touchstart: a tap ends in a click of its own, and would count twice
 
         // Store listeners for cleanup
         listeners.push(
             { element: square.element, type: 'mouseover', handler: throttledHover },
             { element: square.element, type: 'mouseout', handler: throttledLeave },
-            { element: square.element, type: 'click', handler: handleClick },
-            { element: square.element, type: 'touchstart', handler: handleClick }
+            { element: square.element, type: 'click', handler: handleClick }
         );
 
         this.eventListeners.set(square.id, listeners);
@@ -4352,7 +4347,6 @@ class EventService {
      * @returns {Function} Drag event handler
      */
     createDragFunction(square, piece, onDragStart, onDragMove, onDrop, onSnapback, onMove, onRemove) {
-        console.log('Creating drag function for:', square.id, piece ? `${piece.color}${piece.type}` : 'null');
         
         return (event) => {
             event.preventDefault();
@@ -4360,9 +4354,6 @@ class EventService {
             if (!this.config.draggable || !piece || this.isAnimating || this.isDragging) {
                 return;
             }
-
-            // Set dragging state immediately
-            this.isDragging = true;
 
             const originalFrom = square;
             let isDragging = false;
@@ -4375,6 +4366,9 @@ class EventService {
             if (!this.moveService.canMove(from)) {
                 return;
             }
+
+            // Until the button comes up again, no other piece can be picked up
+            this.isDragging = true;
 
             // Track initial position for drag threshold
             const startX = event.clientX || (event.touches && event.touches[0]?.clientX) || 0;
@@ -4441,7 +4435,8 @@ class EventService {
                     DragOptimizations.enableForDrag(img);
 
                     // Call drag start callback
-                    if (!onDragStart(square, piece)) {
+                    if (onDragStart(square, piece) === false) {
+                        cancelDrag();
                         return;
                     }
                 }
@@ -4473,21 +4468,32 @@ class EventService {
                 }
             };
 
-            const onMouseUp = () => {
-                // Clean up visual feedback
-                previousHighlight?.dehighlight();
-                
-                // CRITICAL FIX: Remove ALL event listeners immediately to prevent interference
+            const stopListening = () => {
                 document.removeEventListener('mousemove', onMouseMove);
                 window.removeEventListener('mouseup', onMouseUp);
                 img.removeEventListener('mouseup', onMouseUp);
+                this.isDragging = false;
+            };
+
+            // onDragStart said no: the piece stays where it is
+            const cancelDrag = () => {
+                stopListening();
+                img.classList.remove('dragging');
+                ['position', 'zIndex', 'width', 'height'].forEach(property => { img.style[property] = ''; });
+                DragOptimizations.cleanupAfterDrag(img);
+                from.deselect();
+            };
+
+            const onMouseUp = () => {
+                // Clean up visual feedback
+                previousHighlight?.dehighlight();
+                stopListening();
 
                 // If this was just a click, don't interfere
                 if (!isDragging) {
                     return;
                 }
 
-                console.log('onMouseUp: Handling drag completion for piece at', originalFrom.id);
 
                 // Clean up drag state
                 img.style.zIndex = '20';
@@ -4497,12 +4503,8 @@ class EventService {
                 // Clean up drag optimizations that might interfere with click
                 DragOptimizations.cleanupAfterDrag(img);
 
-                // Reset drag state immediately to allow subsequent clicks
-                this.isDragging = false;
-
                 // Ensure clicked state is clean before handling drop
                 // This prevents drag operations from interfering with subsequent clicks
-                this.clicked;
                 this.clicked = null;
 
                 // Handle drop
@@ -4554,7 +4556,7 @@ class EventService {
         this.clicked = null;
 
         if (onRemove) {
-            onRemove(fromSquare.getId());
+            onRemove(fromSquare);
         }
         
         logger.debug('EventService: Trash drop executed, state cleaned up');
@@ -4588,15 +4590,9 @@ class EventService {
      * @param {Function} onSnapback - Snapback callback
      */
     _handleDrop(fromSquare, toSquare, piece, onMove, onSnapback) {
-        console.log('=== _handleDrop CALLED ===');
-        console.log('From:', fromSquare.id, 'To:', toSquare.id);
-        console.log('Piece:', piece ? `${piece.color}${piece.type}` : 'null');
-        console.log('Stack trace:', new Error().stack.split('\n')[1]);
-        console.log('Caller:', new Error().stack.split('\n')[2]);
         
         // CRITICAL FIX: Prevent multiple simultaneous drop operations
         if (this.isAnimating || this._isProcessingDrop) {
-            console.log('Drop ignored - already processing or animating');
             return;
         }
         
@@ -5353,6 +5349,10 @@ class MoveService {
         const game = this.positionService.getGame();
         if (!game) return null;
         
+        if (!this.config.onlyLegalMoves) {
+            return this._placeFreely(game, move);
+        }
+
         const moveOptions = {
             from: move.from.id,
             to: move.to.id
@@ -5363,6 +5363,22 @@ class MoveService {
         }
 
         return game.move(moveOptions);
+    }
+
+    /**
+     * Carries a piece to any square, whatever the rules say. The turn stays as it is
+     * @private
+     * @param {Chess} game - The chess.js game
+     * @param {Move} move - Move to execute
+     * @returns {Object} The move: like the one of chess.js, with no san
+     */
+    _placeFreely(game, move) {
+        const from = move.from.id;
+        const to = move.to.id;
+        const captured = game.get(to);
+        const { type, color } = game.remove(from);
+        game.put({ type, color }, to);
+        return { from, to, color, piece: type, ...(captured && { captured: captured.type }) };
     }
 
     /**
@@ -5612,16 +5628,13 @@ class MoveService {
      * @returns {string} Path to piece asset
      */
     _getPiecePathForPromotion(pieceId) {
-        // This would typically use the PieceService
-        // For now, we'll use a simple implementation
         const { piecesPath } = this.config;
         
         if (typeof piecesPath === 'string') {
             return `${piecesPath}/${pieceId}.svg`;
         }
         
-        // Fallback for other path types
-        return `assets/pieces/${pieceId}.svg`;
+        return typeof piecesPath === 'function' ? piecesPath(pieceId) : piecesPath[pieceId];
     }
 
     /**
@@ -5660,7 +5673,7 @@ class MoveService {
      * @returns {boolean} True if move is castle
      */
     isCastle(gameMove) {
-        return gameMove && (gameMove.isKingsideCastle() || gameMove.isQueensideCastle());
+        return Boolean(gameMove?.isKingsideCastle?.() || gameMove?.isQueensideCastle?.());
     }
 
     /**
@@ -5699,7 +5712,7 @@ class MoveService {
      * @returns {boolean} True if move is en passant
      */
     isEnPassant(gameMove) {
-        return gameMove && gameMove.isEnPassant();
+        return Boolean(gameMove?.isEnPassant?.());
     }
 
     /**
@@ -5830,7 +5843,6 @@ class PieceService {
      * @param {Function} [callback] - Callback when animation completes
      */
     addPieceOnSquare(square, piece, fade = true, dragFunction, callback) {
-        console.debug(`[PieceService] addPieceOnSquare: ${piece.id} to ${square.id}`);
         square.putPiece(piece);
 
         if (dragFunction) {
@@ -5865,7 +5877,6 @@ class PieceService {
      * @throws {PieceError} When square has no piece to remove
      */
     removePieceFromSquare(square, animate = true, callback) {
-        console.debug(`[PieceService] removePieceFromSquare: ${square.id}`);
         square.check();
 
         const piece = square.piece;
@@ -5903,7 +5914,6 @@ class PieceService {
      * @param {Function} [callback] - Callback function when animation completes
      */
     movePiece(piece, targetSquare, duration, callback) {
-        console.debug(`[PieceService] movePiece: ${piece.id} to ${targetSquare.id}`);
         if (!piece) {
             console.warn('PieceService.movePiece: piece is null, skipping animation');
             if (callback) callback();
@@ -5938,7 +5948,6 @@ class PieceService {
      * @param {Function} [callback] - Callback function when complete
      */
     translatePiece(move, removeTarget, animate, dragFunction = null, callback = null) {
-        console.debug(`[PieceService] translatePiece: ${move.piece.id} from ${move.from.id} to ${move.to.id}`);
         if (!move.piece || !move.piece.element) {
             console.warn('PieceService.translatePiece: move.piece or element is null, skipping translation');
             if (callback) callback();
@@ -6001,7 +6010,6 @@ class PieceService {
         }
         const piece = square.piece;
         const duration = animate ? this.config.snapbackTime : 0;
-        console.debug(`[PieceService] snapbackPiece: ${piece.id} on ${square.id}`);
         piece.translate(
             square,
             duration,
@@ -6021,7 +6029,6 @@ class PieceService {
         }
         const piece = square.piece;
         const duration = animate ? this.config.dropCenterTime : 0;
-        console.debug(`[PieceService] centerPiece: ${piece.id} on ${square.id}`);
         piece.translate(
             square,
             duration,
@@ -8137,7 +8144,7 @@ class PositionService {
             let empty = 0;
             
             for (let col = 0; col < 8; col++) {
-                const square = this._getSquareID(row, col);
+                const square = BOARD_LETTERS[col] + (8 - row); // a FEN starts from a8, whoever is at the bottom
                 const piece = position[square];
                 
                 if (piece) {
@@ -8214,29 +8221,6 @@ class PositionService {
      */
     isPiece(piece, square) {
         return this.getGamePieceId(square) === piece;
-    }
-
-    /**
-     * Converts board coordinates to square ID
-     * @private
-     * @param {number} row - Row index (0-7)
-     * @param {number} col - Column index (0-7)
-     * @returns {string} Square ID (e.g., 'e4')
-     */
-    _getSquareID(row, col) {
-        row = parseInt(row);
-        col = parseInt(col);
-        
-        if (this.config.orientation === 'w') {
-            row = 8 - row;
-            col = col + 1;
-        } else {
-            row = row + 1;
-            col = 8 - col;
-        }
-        
-        const letter = BOARD_LETTERS[col - 1];
-        return letter + row;
     }
 
     /**
@@ -8449,6 +8433,9 @@ let Chessboard$1 = class Chessboard {
         this._buildSquares();
         this._addListeners();
         this._updateBoardPieces(true, true); // Initial position load
+        if (this._notifiedFen === undefined) {
+            this._notifiedFen = this.fen();
+        }
 
         // Apply flipped class if initial orientation is black
         if (this.coordinateService.getOrientation() === 'b' && this.boardService.element) {
@@ -8508,9 +8495,8 @@ let Chessboard$1 = class Chessboard {
         if (this.boardService && this.boardService.removeSquares) {
             this.boardService.removeSquares();
         }
-        this.boardService.buildSquares((row, col) => {
-            return this.coordinateService.realCoord(row, col);
-        });
+        // Always from a8 to h1: with black at the bottom the "flipped" class turns them round
+        this.boardService.buildSquares((row, col) => [8 - row, col + 1]);
     }
 
     /**
@@ -8632,7 +8618,7 @@ let Chessboard$1 = class Chessboard {
      * @param {Square} square - Square to show hints for
      */
     _hintMoves(square) {
-        if (!this.moveService.canMove(square)) return;
+        if (!this.config.onlyLegalMoves || !this.moveService.canMove(square)) return;
 
         // Clear existing hints first
         this.boardService.applyToAllSquares('removeHint');
@@ -8702,6 +8688,8 @@ let Chessboard$1 = class Chessboard {
             this._updateBoardPieces(false); // Sync board with game state
             return;
         }
+
+        this._undoneMoves = [];
 
         // Clear previous move highlights
         this.boardService.applyToAllSquares('unmoved');
@@ -8849,6 +8837,17 @@ let Chessboard$1 = class Chessboard {
     }
 
     /**
+     * Calls onChange if the position is not the one it last heard of
+     * @private
+     */
+    _notifyChange() {
+        const fen = this.fen();
+        if (fen === this._notifiedFen) return;
+        this._notifiedFen = fen;
+        this.config.onChange(fen);
+    }
+
+    /**
      * Updates board pieces to match game state
      * @private
      * @param {boolean} [animation=false] - Whether to animate
@@ -8865,7 +8864,10 @@ let Chessboard$1 = class Chessboard {
         if (this._updateTimeout) {
             clearTimeout(this._updateTimeout);
             this._updateTimeout = null;
+            // The pieces of a position not drawn yet still come in together
+            isPositionLoad = isPositionLoad || this._pendingPositionLoad;
         }
+        this._pendingPositionLoad = isPositionLoad;
 
         // Clear moves cache
         this.moveService.clearCache();
@@ -8896,6 +8898,7 @@ let Chessboard$1 = class Chessboard {
 
         // Small delay to ensure the board state is fully updated
         setTimeout(() => {
+            if (this._destroyed) return;
             // Clear any existing hints
             this.boardService.applyToAllSquares('removeHint');
 
@@ -8903,14 +8906,6 @@ let Chessboard$1 = class Chessboard {
             // This just ensures the cache is ready
             this.moveService.clearCache();
         }, 50);
-    }
-
-    /**
-     * Updates board pieces after a delayed move
-     * @private
-     */
-    _updateBoardPiecesDelayed() {
-        this._updateBoardPieces(false);
     }
 
     /**
@@ -8932,13 +8927,12 @@ let Chessboard$1 = class Chessboard {
         }
 
         const squares = this.boardService.getAllSquares();
-        const gameStateBefore = this.positionService.getGame().fen();
         const useSimultaneous = this.config.animationStyle === 'simultaneous';
 
         if (useSimultaneous) {
-            this._doSimultaneousUpdate(squares, gameStateBefore, isPositionLoad, animation);
+            this._doSimultaneousUpdate(squares, isPositionLoad, animation);
         } else {
-            this._doSequentialUpdate(squares, gameStateBefore, animation);
+            this._doSequentialUpdate(squares, animation);
         }
     }
 
@@ -8946,10 +8940,9 @@ let Chessboard$1 = class Chessboard {
      * Performs sequential piece updates (original behavior)
      * @private
      * @param {Object} squares - All squares
-     * @param {string} gameStateBefore - Game state before update
      * @param {boolean} animation - Whether to animate
      */
-    _doSequentialUpdate(squares, gameStateBefore, animation) {
+    _doSequentialUpdate(squares, animation) {
         // Cancel running animations and clean orphaned elements
         Object.values(squares).forEach(square => {
             const imgs = square.element.querySelectorAll('img.piece');
@@ -9001,21 +8994,17 @@ let Chessboard$1 = class Chessboard {
         });
 
         this._addListeners();
-        const gameStateAfter = this.positionService.getGame().fen();
-        if (gameStateBefore !== gameStateAfter) {
-            this.config.onChange(gameStateAfter);
-        }
+        this._notifyChange();
     }
 
     /**
      * Performs simultaneous piece updates
      * @private
      * @param {Object} squares - All squares
-     * @param {string} gameStateBefore - Game state before update
      * @param {boolean} [isPositionLoad=false] - Whether this is a position load
      * @param {boolean} [animation=true] - Whether to animate
      */
-    _doSimultaneousUpdate(squares, gameStateBefore, isPositionLoad = false, animation = true) {
+    _doSimultaneousUpdate(squares, isPositionLoad = false, animation = true) {
         // Increment generation to invalidate stale animation callbacks
         this._updateGeneration = (this._updateGeneration || 0) + 1;
         const generation = this._updateGeneration;
@@ -9150,10 +9139,7 @@ let Chessboard$1 = class Chessboard {
 
         if (totalAnimations === 0) {
             this._addListeners();
-            const gameStateAfter = this.positionService.getGame().fen();
-            if (gameStateBefore !== gameStateAfter) {
-                this.config.onChange(gameStateAfter);
-            }
+            this._notifyChange();
             return;
         }
 
@@ -9182,10 +9168,7 @@ let Chessboard$1 = class Chessboard {
                 );
             });
             this._addListeners();
-            const gameStateAfter = this.positionService.getGame().fen();
-            if (gameStateBefore !== gameStateAfter) {
-                this.config.onChange(gameStateAfter);
-            }
+            this._notifyChange();
             return;
         }
 
@@ -9198,10 +9181,7 @@ let Chessboard$1 = class Chessboard {
             animationsCompleted++;
             if (animationsCompleted === totalAnimations) {
                 this._addListeners();
-                const gameStateAfter = this.positionService.getGame().fen();
-                if (gameStateBefore !== gameStateAfter) {
-                    this.config.onChange(gameStateAfter);
-                }
+                this._notifyChange();
             }
         };
 
@@ -9250,221 +9230,6 @@ let Chessboard$1 = class Chessboard {
     }
 
     /**
-     * Analyzes position changes to determine optimal animation strategy
-     * @private
-     * @param {Object} squares - All squares
-     * @returns {Object} Analysis of changes
-     */
-    _analyzePositionChanges(squares) {
-        const currentPieces = new Map();
-        const expectedPieces = new Map();
-
-        // Map current and expected piece positions
-        Object.values(squares).forEach(square => {
-            const currentPiece = square.piece;
-            const expectedPieceId = this.positionService.getGamePieceId(square.id);
-
-            if (currentPiece) {
-                currentPieces.set(square.id, currentPiece.getId());
-            }
-
-            if (expectedPieceId) {
-                expectedPieces.set(square.id, expectedPieceId);
-            }
-        });
-
-        // Identify different types of changes
-        const moves = []; // Pieces that can slide to new positions
-        const removes = []; // Pieces that need to be removed
-        const adds = []; // Pieces that need to be added
-        const unchanged = []; // Pieces that stay in place
-
-        // First pass: identify pieces that don't need to move (same piece type on same square)
-        const processedSquares = new Set();
-
-        currentPieces.forEach((currentPieceId, square) => {
-            const expectedPieceId = expectedPieces.get(square);
-
-            if (currentPieceId === expectedPieceId) {
-                unchanged.push({
-                    piece: currentPieceId,
-                    square: square
-                });
-                processedSquares.add(square);
-            }
-        });
-
-        // Second pass: handle pieces that need to move or be removed
-        currentPieces.forEach((currentPieceId, fromSquare) => {
-            if (processedSquares.has(fromSquare)) {
-                return; // Already processed as unchanged
-            }
-
-            // Try to find a destination for this piece
-            const availableDestination = Array.from(expectedPieces.entries()).find(([toSquare, expectedId]) =>
-                expectedId === currentPieceId && !processedSquares.has(toSquare)
-            );
-
-            if (availableDestination) {
-                const [toSquare, expectedId] = availableDestination;
-                moves.push({
-                    piece: currentPieceId,
-                    from: fromSquare,
-                    to: toSquare,
-                    fromSquare: squares[fromSquare],
-                    toSquare: squares[toSquare]
-                });
-                processedSquares.add(toSquare);
-            } else {
-                removes.push({
-                    piece: currentPieceId,
-                    square: fromSquare,
-                    squareObj: squares[fromSquare]
-                });
-            }
-        });
-
-        // Third pass: handle pieces that need to be added
-        expectedPieces.forEach((expectedPieceId, toSquare) => {
-            if (!processedSquares.has(toSquare)) {
-                adds.push({
-                    piece: expectedPieceId,
-                    square: toSquare,
-                    squareObj: squares[toSquare]
-                });
-            }
-        });
-
-        return {
-            moves,
-            removes,
-            adds,
-            unchanged,
-            totalChanges: moves.length + removes.length + adds.length
-        };
-    }
-
-    /**
-     * Executes simultaneous changes based on analysis
-     * @private
-     * @param {Object} changeAnalysis - Analysis of changes
-     * @param {string} gameStateBefore - Game state before update
-     * @param {boolean} [isPositionLoad=false] - Whether this is a position load
-     */
-    _executeSimultaneousChanges(changeAnalysis, gameStateBefore, isPositionLoad = false) {
-        const { moves, removes, adds } = changeAnalysis;
-
-        let animationsCompleted = 0;
-        const totalAnimations = moves.length + removes.length + adds.length;
-
-        // If no animations are needed, complete immediately
-        if (totalAnimations === 0) {
-            this._addListeners();
-
-            // Trigger change event if position changed
-            const gameStateAfter = this.positionService.getGame().fen();
-            if (gameStateBefore !== gameStateAfter) {
-                this.config.onChange(gameStateAfter);
-            }
-            return;
-        }
-
-        const onAnimationComplete = () => {
-            animationsCompleted++;
-            if (animationsCompleted === totalAnimations) {
-                this._addListeners();
-
-                // Trigger change event if position changed
-                const gameStateAfter = this.positionService.getGame().fen();
-                if (gameStateBefore !== gameStateAfter) {
-                    this.config.onChange(gameStateAfter);
-                }
-            }
-        };
-
-        const animationDelay = isPositionLoad ? 0 : this.config.simultaneousAnimationDelay;
-        let animationIndex = 0;
-
-        // Process moves
-        moves.forEach(move => {
-            const delay = animationIndex * animationDelay;
-            setTimeout(() => {
-                this._animatePieceMove(move, onAnimationComplete);
-            }, delay);
-            animationIndex++;
-        });
-
-        // Process removes
-        removes.forEach(remove => {
-            const delay = animationIndex * animationDelay;
-            setTimeout(() => {
-                this._animatePieceRemoval(remove, onAnimationComplete);
-            }, delay);
-            animationIndex++;
-        });
-
-        // Process adds
-        adds.forEach(add => {
-            const delay = animationIndex * animationDelay;
-            setTimeout(() => {
-                this._animatePieceAddition(add, onAnimationComplete);
-            }, delay);
-            animationIndex++;
-        });
-    }
-
-    /**
-     * Animates a piece moving from one square to another
-     * @private
-     * @param {Object} move - Move information
-     * @param {Function} onComplete - Callback when animation completes
-     */
-    _animatePieceMove(move, onComplete) {
-        const { fromSquare, toSquare } = move;
-        const piece = fromSquare.piece;
-
-        if (!piece) {
-            onComplete();
-            return;
-        }
-
-        this.pieceService.translatePiece(
-            { from: fromSquare, to: toSquare, piece: piece },
-            false,
-            true,
-            this._createDragFunction.bind(this),
-            onComplete
-        );
-    }
-
-    /**
-     * Animates a piece being removed
-     * @private
-     * @param {Object} remove - Remove information
-     * @param {Function} onComplete - Callback when animation completes
-     */
-    _animatePieceRemoval(remove, onComplete) {
-        this.pieceService.removePieceFromSquare(remove.squareObj, true, onComplete);
-    }
-
-    /**
-     * Animates a piece being added
-     * @private
-     * @param {Object} add - Add information
-     * @param {Function} onComplete - Callback when animation completes
-     */
-    _animatePieceAddition(add, onComplete) {
-        const newPiece = this.pieceService.convertPiece(add.piece);
-        this.pieceService.addPieceOnSquare(
-            add.squareObj,
-            newPiece,
-            true,
-            this._createDragFunction.bind(this),
-            onComplete
-        );
-    }
-
-    /**
      * Creates a drag function for a piece
      * @private
      * @param {Square} square - Square containing the piece
@@ -9503,6 +9268,7 @@ let Chessboard$1 = class Chessboard {
     _onRemove(square) {
         this.pieceService.removePieceFromSquare(square, true);
         this.positionService.getGame().remove(square.id);
+        this._undoneMoves = [];
         this._updateBoardPieces(true);
     }
 
@@ -9545,6 +9311,7 @@ let Chessboard$1 = class Chessboard {
         if (this.positionService && this.positionService.setGame) {
             this.positionService.setGame(position);
         }
+        this._undoneMoves = [];
         if (this._updateBoardPieces) {
             this._updateBoardPieces(animate, true);
         }
@@ -9578,6 +9345,7 @@ let Chessboard$1 = class Chessboard {
 
         // Clear the game state
         this.positionService.getGame().clear();
+        this._undoneMoves = [];
 
         // Let _updateBoardPieces handle removal (no manual loop to avoid race conditions)
         this._updateBoardPieces(animate, true);
@@ -9639,6 +9407,7 @@ let Chessboard$1 = class Chessboard {
 
         const result = this.positionService.getGame().move(moveObj);
         if (result) {
+            this._undoneMoves = [];
             this._updateBoardPieces(animate);
         }
         return result || false;
@@ -9702,12 +9471,12 @@ let Chessboard$1 = class Chessboard {
         const pieceObj = this.pieceService.convertPiece(pieceStr);
         const squareObj = this.boardService.getSquare(square);
         if (!squareObj) throw new Error(`[putPiece] Square not found: ${square}`);
-        squareObj.piece = pieceObj;
         const chessJsPiece = { type: pieceObj.type, color: pieceObj.color };
         const game = this.positionService.getGame();
         const result = game.put(chessJsPiece, square);
         if (!result) throw new Error(`[putPiece] Game.put failed for ${pieceStr} on ${square}`);
-        this._updateBoardPieces(animate);
+        this._undoneMoves = [];
+        this._updateBoardPieces(animate, true);
         return true;
     }
     /**
@@ -9715,7 +9484,7 @@ let Chessboard$1 = class Chessboard {
      * @param {string} square
      * @param {Object} [opts]
      * @param {boolean} [opts.animate=true]
-     * @returns {string|null}
+     * @returns {boolean} True if there was a piece
      */
     removePiece(square, opts = {}) {
         const animate = opts.animate !== undefined ? opts.animate : true;
@@ -9728,13 +9497,9 @@ let Chessboard$1 = class Chessboard {
         const game = this.positionService.getGame();
         // Remove from game state first (source of truth)
         const removed = game.remove(square);
-        // Then update the board visually
-        const squareObj = this.boardService.getSquare(square);
-        if (squareObj) {
-            squareObj.piece = null;
-        }
-        this._updateBoardPieces(animate);
-        return removed !== null;
+        this._undoneMoves = [];
+        this._updateBoardPieces(animate, true);
+        return Boolean(removed);
     }
 
     // --- BOARD CONTROL ---
@@ -10086,7 +9851,7 @@ let Chessboard$1 = class Chessboard {
     resizeBoard(size) {
         if (size === 'auto') {
             this.config.size = 'auto';
-            document.documentElement.style.setProperty('--dimBoard', 'auto');
+            this.boardService.resize('auto');
             this._updateBoardPieces(false);
             return true;
         }
@@ -10101,30 +9866,18 @@ let Chessboard$1 = class Chessboard {
 
     // --- HIGHLIGHTING & UI ---
     /**
-     * Highlight a square
+     * Highlight a square, until the next move or selection
      * @param {string} square
-     * @param {Object} [opts]
      */
-    highlight(square, opts = {}) {
-        if (!this.validationService.isValidSquare(square)) return;
-        if (this.boardService && this.boardService.highlightSquare) {
-            this.boardService.highlightSquare(square, opts);
-        } else if (this.eventService && this.eventService.highlightSquare) {
-            this.eventService.highlightSquare(square, opts);
-        }
+    highlight(square) {
+        this.boardService.getSquare(square)?.highlight();
     }
     /**
      * Remove highlight from a square
      * @param {string} square
-     * @param {Object} [opts]
      */
-    dehighlight(square, opts = {}) {
-        if (!this.validationService.isValidSquare(square)) return;
-        if (this.boardService && this.boardService.dehighlightSquare) {
-            this.boardService.dehighlightSquare(square, opts);
-        } else if (this.eventService && this.eventService.dehighlightSquare) {
-            this.eventService.dehighlightSquare(square, opts);
-        }
+    dehighlight(square) {
+        this.boardService.getSquare(square)?.dehighlight();
     }
 
     // --- GAME INFO ---
@@ -10143,19 +9896,6 @@ let Chessboard$1 = class Chessboard {
      * @returns {'w'|'b'}
      */
     turn() { return this.positionService.getGame().turn(); }
-    /**
-     * Is the game over?
-     * @returns {boolean}
-     */
-    isGameOver() {
-        const game = this.positionService.getGame();
-        if (!game) return false;
-        if (game.isGameOver) return game.isGameOver();
-        // Fallback: checkmate or draw
-        if (game.isCheckmate && game.isCheckmate()) return true;
-        if (game.isDraw && game.isDraw()) return true;
-        return false;
-    }
     /**
      * Is it checkmate?
      * @returns {boolean}
@@ -10227,29 +9967,11 @@ let Chessboard$1 = class Chessboard {
      */
     rebuild() { this._initialize(); }
 
-    // --- CONFIGURATION ---
-    /**
-     * Get current config
-     * @returns {Object}
-     */
-    getConfig() { return this.config; }
-    /**
-     * Set new config
-     * @param {Object} newConfig
-     */
-    setConfig(newConfig) {
-        if (this.config && typeof this.config.update === 'function') {
-            this.config.update(newConfig);
-        }
-    }
-
     // --- ALIASES/DEPRECATED ---
     /**
      * Alias for move (deprecated)
      */
     move(move, animate = true) {
-        // On any new move, clear the redo stack
-        this._undoneMoves = [];
         return this.movePiece(move, { animate });
     }
     /**
@@ -10347,8 +10069,7 @@ let Chessboard$1 = class Chessboard {
         }
 
         if (this.validationService.isValidOrientation(orientation)) {
-            this.coordinateService.setOrientation(orientation);
-            this.flip();
+            this.setOrientation(orientation);
         }
 
         return this.coordinateService.getOrientation();
@@ -10461,20 +10182,17 @@ let Chessboard$1 = class Chessboard {
     /**
      * Loads a PGN string
      * @param {string} pgn - PGN string to load
-     * @param {boolean} [animate=true] - Whether to animate
-     * @returns {boolean} True if loaded successfully
+     * @param {Object|boolean} [options] - chess.js options, and animate. A boolean stands for animate
+     * @returns {boolean} True. A PGN that cannot be read throws
      */
-    loadPgn(pgn, animate = true) {
-        try {
-            const success = this.positionService.getGame().loadPgn(pgn);
-            if (success) {
-                this._updateBoardPieces(animate, true); // Position load
-            }
-            return success;
-        } catch (error) {
-            console.error('Error loading PGN:', error);
-            return false;
-        }
+    loadPgn(pgn, options = {}) {
+        const { animate = true, ...pgnOptions } = typeof options === 'boolean' ? { animate: options } : options;
+        this.positionService.getGame().loadPgn(pgn, pgnOptions);
+        this._undoneMoves = [];
+        this._clearVisualState();
+        this.boardService.applyToAllSquares('unmoved');
+        this._updateBoardPieces(animate, true);
+        return true;
     }
 
     /**
@@ -10482,7 +10200,7 @@ let Chessboard$1 = class Chessboard {
      * @returns {Object} Configuration object
      */
     getConfig() {
-        return this.config.getConfig();
+        return this.config.toObject();
     }
 
     /**
@@ -10490,15 +10208,22 @@ let Chessboard$1 = class Chessboard {
      * @param {Object} newConfig - New configuration options
      */
     setConfig(newConfig) {
-        this.config.update(newConfig);
+        const { orientation, ...rest } = newConfig;
+        this.config.update(rest);
 
-        // Rebuild board if necessary
-        if (newConfig.size !== undefined) {
-            this.resize(newConfig.size);
+        if (rest.size !== undefined) {
+            this.resizeBoard(rest.size);
         }
-
-        if (newConfig.orientation !== undefined) {
-            this.orientation(newConfig.orientation);
+        if (orientation !== undefined) {
+            this.setOrientation(orientation);
+        }
+        if (rest.position !== undefined) {
+            this.setPosition(rest.position);
+        }
+        if (rest.piecesPath !== undefined) {
+            // The pieces on the board still show the old drawings
+            Object.values(this.boardService.getAllSquares()).forEach(square => square.forceRemoveAllPieces());
+            this._updateBoardPieces(false, true);
         }
     }
 
@@ -10560,9 +10285,7 @@ let Chessboard$1 = class Chessboard {
     isStalemate() { return this.positionService.getGame().isStalemate(); }
     isThreefoldRepetition() { return this.positionService.getGame().isThreefoldRepetition(); }
     load(fen, options = {}, animation = true) { return this.setPosition(fen, { ...options, animate: animation }); }
-    loadPgn(pgn, options = {}, animation = true) { return this.positionService.getGame().loadPgn(pgn, animation); }
     put(pieceId, squareId, animation = true) {
-        console.debug('[put] called with:', { pieceId, squareId, animation });
         let pieceObj = null;
         // Helper to normalize string like 'wQ', 'Qw', 'Wq', 'qw', etc.
         function parsePieceString(str) {
@@ -10580,7 +10303,6 @@ let Chessboard$1 = class Chessboard {
         }
         if (typeof pieceId === 'string') {
             pieceObj = parsePieceString(pieceId);
-            console.debug('[put] parsed piece string:', pieceObj);
             if (!pieceObj) {
                 console.error(`[put] Invalid piece string: '${pieceId}'. Use e.g. 'wQ', 'Qw', 'bK', 'kb'`);
                 return false;
@@ -10590,7 +10312,6 @@ let Chessboard$1 = class Chessboard {
             const color = String(pieceId.color).toLowerCase();
             if ('kqrbnp'.includes(type) && 'wb'.includes(color)) {
                 pieceObj = { type, color };
-                console.debug('[put] normalized piece object:', pieceObj);
             } else {
                 console.error(`[put] Invalid piece object: {type: '${pieceId.type}', color: '${pieceId.color}'}`);
                 return false;
@@ -10605,7 +10326,6 @@ let Chessboard$1 = class Chessboard {
         }
         // Call the internal putPiece method
         const result = this.putPiece(pieceObj, squareId, { animate: animation });
-        console.debug('[put] putPiece result:', result);
         return result;
     }
     remove(squareId, animation = true) { return this.removePiece(squareId, { animate: animation }); }
@@ -10617,13 +10337,8 @@ let Chessboard$1 = class Chessboard {
     setHeader(key, value) { return this.positionService.getGame().setHeader(key, value); }
     validateFen(fen) { return this.positionService.getGame().validateFen(fen); }
 
-    // Implementazioni reali per highlight/dehighlight
-    highlightSquare(square) {
-        return this.boardService.highlight(square);
-    }
-    dehighlightSquare(square) {
-        return this.boardService.dehighlight(square);
-    }
+    highlightSquare(square) { return this.highlight(square); }
+    dehighlightSquare(square) { return this.dehighlight(square); }
     forceSync() { this._updateBoardPieces(true, true); }
 };
 
@@ -10971,7 +10686,7 @@ class ChessboardFactory {
     /**
      * Cleans up factory resources
      */
-    destroy() {
+    dispose() {
         this.destroyAll();
         this.validationService.destroy();
         this.performanceMonitor.destroy();
@@ -11690,14 +11405,14 @@ function animationPromise(duration) {
  * Chessboard.js - A beautiful, customizable chessboard widget
  * Main entry point for the library
  * 
- * @version 2.2.1
+ * @version 2.4.0
  * @author alepot55
  * @license ISC
  */
 
 
 // Version information
-const version = '2.2.1';
+const version = '2.4.0';
 const build = 'dev';
 const buildDate = new Date().toISOString();
 
@@ -11709,8 +11424,8 @@ const info = {
     buildDate,
     author: 'alepot55',
     license: 'ISC',
-    repository: 'https://github.com/alepot55/Chessboardjs',
-    homepage: 'https://chessboardjs.com'
+    repository: 'https://github.com/alepot55/Chessboard.js',
+    homepage: 'https://alepot55.github.io/alepot55/projects/chessboard-js/'
 };
 
 export { AnimationService, BOARD_LETTERS, BOARD_SIZE, BoardService, Chess, Chessboard, ChessboardConfig, ChessboardError, ChessboardFactory, ConfigurationError, CoordinateService, DEFAULT_STARTING_POSITION, DOMError, EventService, LOG_LEVELS, Logger, Move$1 as Move, MoveError, MoveService, PIECE_COLORS, PIECE_TYPES, PROMOTION_PIECES, PerformanceMonitor, Piece, PieceError, PieceService, PositionService, STANDARD_POSITIONS, Square, ValidationError, ValidationService, algebraicToCoords, animationPromise, batchDOMOperations, batchValidate, build, buildDate, chessboardFactory, clearValidationCache, coordsToAlgebraic, createChessboard, createChessboardFromTemplate, createLogger, debounce, Chessboard as default, getMemoryUsage, getSquareColor, getValidationCacheStats, info, isElementVisible, isValidCoords, isValidPiece, isValidPosition, isValidSquare$1 as isValidSquare, logger, parseAnimation, parseTime, rafThrottle, resetTransform, setTransform, throttle, validateConfig, validateFen, validateFenFormat, validateMove, version };

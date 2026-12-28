@@ -98,14 +98,13 @@ export class EventService {
         square.element.addEventListener('mouseover', throttledHover);
         square.element.addEventListener('mouseout', throttledLeave);
         square.element.addEventListener('click', handleClick);
-        square.element.addEventListener('touchstart', handleClick);
+        // No touchstart: a tap ends in a click of its own, and would count twice
 
         // Store listeners for cleanup
         listeners.push(
             { element: square.element, type: 'mouseover', handler: throttledHover },
             { element: square.element, type: 'mouseout', handler: throttledLeave },
-            { element: square.element, type: 'click', handler: handleClick },
-            { element: square.element, type: 'touchstart', handler: handleClick }
+            { element: square.element, type: 'click', handler: handleClick }
         );
 
         this.eventListeners.set(square.id, listeners);
@@ -124,7 +123,6 @@ export class EventService {
      * @returns {Function} Drag event handler
      */
     createDragFunction(square, piece, onDragStart, onDragMove, onDrop, onSnapback, onMove, onRemove) {
-        console.log('Creating drag function for:', square.id, piece ? `${piece.color}${piece.type}` : 'null');
         
         return (event) => {
             event.preventDefault();
@@ -132,9 +130,6 @@ export class EventService {
             if (!this.config.draggable || !piece || this.isAnimating || this.isDragging) {
                 return;
             }
-
-            // Set dragging state immediately
-            this.isDragging = true;
 
             const originalFrom = square;
             let isDragging = false;
@@ -147,6 +142,9 @@ export class EventService {
             if (!this.moveService.canMove(from)) {
                 return;
             }
+
+            // Until the button comes up again, no other piece can be picked up
+            this.isDragging = true;
 
             // Track initial position for drag threshold
             const startX = event.clientX || (event.touches && event.touches[0]?.clientX) || 0;
@@ -213,7 +211,8 @@ export class EventService {
                     DragOptimizations.enableForDrag(img);
 
                     // Call drag start callback
-                    if (!onDragStart(square, piece)) {
+                    if (onDragStart(square, piece) === false) {
+                        cancelDrag();
                         return;
                     }
                 }
@@ -245,21 +244,32 @@ export class EventService {
                 }
             };
 
-            const onMouseUp = () => {
-                // Clean up visual feedback
-                previousHighlight?.dehighlight();
-                
-                // CRITICAL FIX: Remove ALL event listeners immediately to prevent interference
+            const stopListening = () => {
                 document.removeEventListener('mousemove', onMouseMove);
                 window.removeEventListener('mouseup', onMouseUp);
                 img.removeEventListener('mouseup', onMouseUp);
+                this.isDragging = false;
+            };
+
+            // onDragStart said no: the piece stays where it is
+            const cancelDrag = () => {
+                stopListening();
+                img.classList.remove('dragging');
+                ['position', 'zIndex', 'width', 'height'].forEach(property => { img.style[property] = ''; });
+                DragOptimizations.cleanupAfterDrag(img);
+                from.deselect();
+            };
+
+            const onMouseUp = () => {
+                // Clean up visual feedback
+                previousHighlight?.dehighlight();
+                stopListening();
 
                 // If this was just a click, don't interfere
                 if (!isDragging) {
                     return;
                 }
 
-                console.log('onMouseUp: Handling drag completion for piece at', originalFrom.id);
 
                 // Clean up drag state
                 img.style.zIndex = '20';
@@ -269,12 +279,8 @@ export class EventService {
                 // Clean up drag optimizations that might interfere with click
                 DragOptimizations.cleanupAfterDrag(img);
 
-                // Reset drag state immediately to allow subsequent clicks
-                this.isDragging = false;
-
                 // Ensure clicked state is clean before handling drop
                 // This prevents drag operations from interfering with subsequent clicks
-                const previousClicked = this.clicked;
                 this.clicked = null;
 
                 // Handle drop
@@ -326,7 +332,7 @@ export class EventService {
         this.clicked = null;
 
         if (onRemove) {
-            onRemove(fromSquare.getId());
+            onRemove(fromSquare);
         }
         
         logger.debug('EventService: Trash drop executed, state cleaned up');
@@ -360,15 +366,9 @@ export class EventService {
      * @param {Function} onSnapback - Snapback callback
      */
     _handleDrop(fromSquare, toSquare, piece, onMove, onSnapback) {
-        console.log('=== _handleDrop CALLED ===');
-        console.log('From:', fromSquare.id, 'To:', toSquare.id);
-        console.log('Piece:', piece ? `${piece.color}${piece.type}` : 'null');
-        console.log('Stack trace:', new Error().stack.split('\n')[1]);
-        console.log('Caller:', new Error().stack.split('\n')[2]);
         
         // CRITICAL FIX: Prevent multiple simultaneous drop operations
         if (this.isAnimating || this._isProcessingDrop) {
-            console.log('Drop ignored - already processing or animating');
             return;
         }
         

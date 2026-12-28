@@ -1,0 +1,28 @@
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - name: dist is the build of this source
+        run: git diff --exit-code -- dist
+      - name: The package loads with import and with require
+        run: |
+          node -e 'const { version } = require("@alepot55/chessboardjs"); console.log(version)'
+          node --input-type=module -e 'import Chessboard, { version } from "@alepot55/chessboardjs"; console.log(typeof Chessboard, version)'

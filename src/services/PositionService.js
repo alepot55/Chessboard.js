@@ -75,7 +75,7 @@ export class PositionService {
             let empty = 0;
             
             for (let col = 0; col < 8; col++) {
-                const square = this._getSquareID(row, col);
+                const square = BOARD_LETTERS[col] + (8 - row); // a FEN starts from a8, whoever is at the bottom
                 const piece = position[square];
                 
                 if (piece) {
@@ -152,29 +152,6 @@ export class PositionService {
      */
     isPiece(piece, square) {
         return this.getGamePieceId(square) === piece;
-    }
-
-    /**
-     * Converts board coordinates to square ID
-     * @private
-     * @param {number} row - Row index (0-7)
-     * @param {number} col - Column index (0-7)
-     * @returns {string} Square ID (e.g., 'e4')
-     */
-    _getSquareID(row, col) {
-        row = parseInt(row);
-        col = parseInt(col);
-        
-        if (this.config.orientation === 'w') {
-            row = 8 - row;
-            col = col + 1;
-        } else {
-            row = row + 1;
-            col = 8 - col;
-        }
-        
-        const letter = BOARD_LETTERS[col - 1];
-        return letter + row;
     }
 
     /**

@@ -141,11 +141,9 @@ export class CoordinateService {
         const col = Math.floor(x / squareWidth);
         const row = Math.floor(y / squareHeight);
         
-        try {
-            return this.getSquareID(row, col);
-        } catch (error) {
-            return null;
-        }
+        // What is on the screen decides, not the orientation: flipMode "none" keeps the two apart
+        const flipped = boardElement.classList.contains('flipped');
+        return flipped ? BOARD_LETTERS[7 - col] + (row + 1) : BOARD_LETTERS[col] + (8 - row);
     }
 
     /**

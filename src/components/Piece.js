@@ -5,7 +5,6 @@ class Piece {
         this.id = this.getId();
         this.src = src;
         this.element = this.createElement(src, opacity);
-        console.debug(`[Piece] Constructed: ${this.id}`);
         this.check();
     }
 
@@ -26,9 +25,9 @@ class Piece {
         return element;
     }
 
-    visible() { if (this.element) { this.element.style.opacity = 1; console.debug(`[Piece] visible: ${this.id}`); } }
+    visible() { if (this.element) { this.element.style.opacity = 1; } }
 
-    invisible() { if (this.element) { this.element.style.opacity = 0; console.debug(`[Piece] invisible: ${this.id}`); } }
+    invisible() { if (this.element) { this.element.style.opacity = 0; } }
 
     /**
      * Updates the piece image source
@@ -49,7 +48,7 @@ class Piece {
      * @param {Function} [callback] - Callback when transformation is complete
      */
     transformTo(newType, newSrc, duration = 200, callback = null) {
-        if (!this.element) { console.debug(`[Piece] transformTo: ${this.id} - element is null`); if (callback) callback(); return; }
+        if (!this.element) { if (callback) callback(); return; }
         const element = this.element;
         const oldSrc = element.src;
 
@@ -78,7 +77,7 @@ class Piece {
             });
 
             scaleDownAnimation.onfinish = () => {
-                if (!this.element) { console.debug(`[Piece] transformTo.scaleDown.onfinish: ${this.id} - element is null`); if (callback) callback(); return; }
+                if (!this.element) { if (callback) callback(); return; }
                 // Change the piece type and source at the smallest scale
                 this.type = newType;
                 this.id = this.getId();
@@ -94,7 +93,7 @@ class Piece {
                 });
 
                 scaleUpAnimation.onfinish = () => {
-                    if (!this.element) { console.debug(`[Piece] transformTo.scaleUp.onfinish: ${this.id} - element is null`); if (callback) callback(); return; }
+                    if (!this.element) { if (callback) callback(); return; }
                     // Reset transform and remove transformation class
                     element.style.transform = '';
                     element.style.opacity = '';
@@ -109,7 +108,6 @@ class Piece {
                         element.classList.remove('transform-complete');
                     }, 400);
 
-                    console.debug(`[Piece] transformTo complete: ${this.id}`);
                     if (callback) callback();
                 };
             };
@@ -120,7 +118,7 @@ class Piece {
             element.style.opacity = '0.7';
 
             setTimeout(() => {
-                if (!this.element) { console.debug(`[Piece] transformTo (fallback): ${this.id} - element is null`); if (callback) callback(); return; }
+                if (!this.element) { if (callback) callback(); return; }
                 // Change the piece
                 this.type = newType;
                 this.id = this.getId();
@@ -134,7 +132,7 @@ class Piece {
                 element.style.opacity = '1';
 
                 setTimeout(() => {
-                    if (!this.element) { console.debug(`[Piece] transformTo (fallback, cleanup): ${this.id} - element is null`); if (callback) callback(); return; }
+                    if (!this.element) { if (callback) callback(); return; }
                     // Clean up
                     element.style.transition = '';
                     element.style.transform = '';
@@ -148,7 +146,6 @@ class Piece {
                         element.classList.remove('transform-complete');
                     }, 400);
 
-                    console.debug(`[Piece] transformTo complete (fallback): ${this.id}`);
                     if (callback) callback();
                 }, halfDuration);
             }, halfDuration);
@@ -275,16 +272,15 @@ class Piece {
         let opacity = 0;
         let piece = this;
         let fade = function () {
-            if (!piece.element) { console.debug(`[Piece] fadeIn: ${piece.id} - element is null`); if (callback) callback(); return; }
+            if (!piece.element) { if (callback) callback(); return; }
             let elapsed = performance.now() - start;
             opacity = transition_f(elapsed, duration, speed);
             piece.element.style.opacity = opacity;
             if (elapsed < duration) {
                 requestAnimationFrame(fade);
             } else {
-                if (!piece.element) { console.debug(`[Piece] fadeIn: ${piece.id} - element is null (end)`); if (callback) callback(); return; }
+                if (!piece.element) { if (callback) callback(); return; }
                 piece.element.style.opacity = 1;
-                console.debug(`[Piece] fadeIn complete: ${piece.id}`);
                 if (callback) callback();
             }
         }
@@ -296,7 +292,7 @@ class Piece {
         let opacity = 1;
         let piece = this;
         let fade = function () {
-            if (!piece.element) { console.debug(`[Piece] fadeOut: ${piece.id} - element is null`); if (callback) callback(); return; }
+            if (!piece.element) { if (callback) callback(); return; }
             let elapsed = performance.now() - start;
             opacity = 1 - transition_f(elapsed, duration, speed);
             piece.element.style.opacity = opacity;
@@ -403,7 +399,7 @@ class Piece {
     }
 
     setDrag(f) {
-        if (!this.element) { console.debug(`[Piece] setDrag: ${this.id} - element is null`); return; }
+        if (!this.element) { return; }
         
         // Remove any existing drag handlers first
         if (this._dragHandler) {
@@ -415,11 +411,9 @@ class Piece {
         // Use the drag function directly without timeout
         this._dragHandler = f;
         this.element.addEventListener('mousedown', this._dragHandler);
-        console.debug(`[Piece] setDrag: ${this.id}`);
     }
 
     destroy() {
-        console.debug(`[Piece] Destroy: ${this.id}`);
         
         // Remove all event listeners
         if (this.element) {
@@ -458,7 +452,6 @@ class Piece {
      */
     translate(to, duration, transition_f, speed, callback = null, options = {}) {
         if (!this.element) {
-            console.debug(`[Piece] translate: ${this.id} - element is null`);
             if (callback) callback();
             return;
         }

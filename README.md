@@ -129,7 +129,7 @@ Measured in Chromium 159 on 30 December 2026 by [`bench/run.js`](bench/run.js), 
 
 | | Version | Licence | KB | KB with rules | Finger | Keys | Refuses e2 to e5 by itself | Pieces a screen reader is told, of 32 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| **Chessboard.js** | 2.5.0 | ISC | 31.1 | 31.1 | yes | yes | yes | 32 |
+| **Chessboard.js** | 2.5.0 | ISC | 31.2 | 31.2 | yes | yes | yes | 32 |
 | [gchessboard](https://github.com/mganjoo/gchessboard) | 1.4.0 | MIT | 13.9 | 25.8 | yes | yes | no | 32 |
 | [cm-chessboard](https://github.com/shaack/cm-chessboard), with its accessibility extension | 8.15.8 | MIT | 8.4 | 20.3 | yes | yes | no | 32 |
 | [chessground](https://github.com/lichess-org/chessground) | 10.5.0 | GPL-3.0 | 12.2 | 24.1 | yes | no | no | 0 |

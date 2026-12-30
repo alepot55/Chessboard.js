@@ -81,6 +81,7 @@ export const chess = {
     if (board.some((p, i) => /p/i.test(p ?? '') && (i < 8 || i > 55))) wrong('a pawn is on the first or the last row');
     if (this.inCheck({ board }, other(turn))) wrong('the side that is not to move is in check');
     if (ep >= 0 && ep >> 3 !== (turn === 'w' ? 2 : 5)) wrong('the en passant square is on the wrong row');
+    if (ep >= 0 && (board[ep] || board[ep + (turn === 'w' ? 8 : -8)] !== paint('p', other(turn)))) wrong('no pawn has just passed the en passant square');
   },
 
   write({ board, turn, castling, ep, half, full }) {
@@ -278,7 +279,7 @@ export class Board {
     this.said.setAttribute('role', 'status');
     element.after(this.said);
     this.listeners = new AbortController();
-    for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'keydown', 'click']) {
+    for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'keydown', 'click', 'focusin']) {
       element.addEventListener(type, event => this[type](event), { signal: this.listeners.signal });
     }
     this.load(fen ?? rules.start);
@@ -421,12 +422,15 @@ export class Board {
     box.setAttribute('role', 'dialog');
     box.setAttribute('aria-label', 'Promote to');
     box.style.cssText = `left: ${view % 8 * 12.5}%; ${view < 32 ? 'top' : 'bottom'}: 0`;
+    // A tap that brought the pawn here ends in a click, and the list is now under the finger: only a press on the list counts.
+    let pressed = false;
+    box.onpointerdown = () => { pressed = true };
     for (const kind of kinds) {
       const button = box.appendChild(document.createElement('button'));
       button.type = 'button';
       button.setAttribute('aria-label', NAMES[kind]);
       button.innerHTML = pieceSvg(paint(kind, this.turn));
-      button.onclick = () => { this.letGo(); done(kind); this.focus(to) };
+      button.onclick = event => { if (!event.detail || pressed) { this.letGo(); done(kind); this.focus(to) } };
     }
     this.element.append(box);
     this.pick(-1);
@@ -443,10 +447,19 @@ export class Board {
     this.picked = -1;
   }
 
-  focus(i) {
+  focus(i, ring) {
     this.focused = i;
     this.draw();
-    this.cell(i).focus({ preventScroll: true });
+    this.cell(i).focus({ preventScroll: true, focusVisible: ring });
+  }
+
+  // Focus can arrive with no key and no pointer, from a screen reader. The keys act where it is.
+  focusin(event) {
+    const n = this.squares.indexOf(event.target), i = this.flipped ? 63 - n : n;
+    if (n < 0 || i === this.focused) return;
+    this.cell(this.focused).tabIndex = -1;
+    this.cell(i).tabIndex = 0;
+    this.focused = i;
   }
 
   under(event) {
@@ -487,7 +500,7 @@ export class Board {
     if (!held || !event.isPrimary) return;
     if (held.from < 0) { this.held = null; if (to === held.i) this.press(to); return }
     this.letGo();
-    if (held.moved) { if (to < 0 || !this.attempt(held.from, to, false)) this.draw(); else if (!this.choice) this.focus(to) }
+    if (held.moved) { if (to < 0 || !this.attempt(held.from, to, false)) this.draw(); else if (!this.choice) this.focus(to, false) }
     else this.pick(held.again ? -1 : held.from);
   }
 

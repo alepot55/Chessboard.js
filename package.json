@@ -65,7 +65,7 @@
     "build": "rollup -c config/rollup.config.js",
     "lint": "eslint .",
     "types": "tsc -p tests/types",
-    "test": "jest --config config/jest.config.js",
+    "test": "jest --config config/jest.config.js && node --test core/board.test.js",
     "test:watch": "jest --config config/jest.config.js --watch",
     "test:coverage": "jest --config config/jest.config.js --coverage",
     "test:browser": "node --test \"tests/browser/*.test.js\"",

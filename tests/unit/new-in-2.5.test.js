@@ -176,6 +176,15 @@ describe('premoves', () => {
     });
 });
 
+test('a hand quicker than the first drawing finds the pieces', () => {
+    document.body.innerHTML = '<div id="board"></div>';
+    const board = new Chessboard({ id: 'board', piecesPath: 'p' });
+    boards.push(board);
+    press('e2');
+    press('e4');
+    expect(board.getHistory()).toEqual(['e4']);
+});
+
 test('shapes are drawn, read and taken away', () => {
     const board = make();
     board.shapes([{ from: 'e2', to: 'e4' }, { from: 'd4', color: 'red' }]);

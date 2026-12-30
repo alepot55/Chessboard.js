@@ -2812,15 +2812,23 @@ class EventService {
     addListeners() {
         this.removeListeners();
         const { element } = this.boardService;
-        this._listen(element, 'click', (event) => this._onClick(event));
+        this._listenToHand('click', (event) => this._onClick(event));
         this._listen(element, 'mouseover', (event) => this._onHover(event, true));
         this._listen(element, 'mouseout', (event) => this._onHover(event, false));
-        this._listen(element, 'mousedown', (event) => this._onMouseDown(event));
-        this._listen(element, 'pointerdown', (event) => this._onPointerDown(event));
-        this._listen(element, 'keydown', (event) => this._onKeyDown(event));
+        this._listenToHand('mousedown', (event) => this._onMouseDown(event));
+        this._listenToHand('pointerdown', (event) => this._onPointerDown(event));
+        this._listenToHand('keydown', (event) => this._onKeyDown(event));
         this._listen(element, 'focusin', (event) => this._onFocus(event));
         this._listen(element, 'dragstart', (event) => event.preventDefault());
         this._listen(element, 'contextmenu', (event) => this.config.drawable && event.preventDefault());
+    }
+
+    /** A hand acts on the position as it is, also when the page has not been brought to it yet */
+    _listenToHand(type, handler) {
+        this._listen(this.boardService.element, type, (event) => {
+            this.chessboard._catchUp();
+            handler(event);
+        });
     }
 
     _listen(target, type, handler, options) {
@@ -6655,6 +6663,11 @@ let Chessboard$1 = class Chessboard {
             lead: before ? null : lead,
             timer: setTimeout(() => this._draw({ animate: true }), 0)
         };
+    }
+
+    /** Makes now the animated change that was waiting for the end of a script. @private */
+    _catchUp() {
+        if (this._pending) this._draw({ animate: true });
     }
 
     /** @private */

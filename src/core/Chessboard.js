@@ -351,6 +351,11 @@ class Chessboard {
         };
     }
 
+    /** Makes now the animated change that was waiting for the end of a script. @private */
+    _catchUp() {
+        if (this._pending) this._draw({ animate: true });
+    }
+
     /** @private */
     _draw({ animate, lead = null, dropped = false, done = null }) {
         if (this._destroyed) return;

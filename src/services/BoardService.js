@@ -144,9 +144,13 @@ export class BoardService {
         this._observer = new ResizeObserver(([{ contentRect }]) => {
             const room = `${contentRect.width} ${contentRect.height}`;
             // The first call only says that the watching has begun
-            if (last !== null && room !== last && this.element) {
-                const size = this._calculateAutoSize();
-                if (size) this._setSize(size);
+            if (last !== null && room !== last) {
+                // Not from in here: the parent may change with the board, and Safari tells the page of a loop
+                cancelAnimationFrame(this._frame);
+                this._frame = requestAnimationFrame(() => {
+                    const size = this.element && this._calculateAutoSize();
+                    if (size) this._setSize(size);
+                });
             }
             last = room;
         });
@@ -155,6 +159,8 @@ export class BoardService {
 
     _stopFollowing() {
         this._observer?.disconnect();
+        if (this._frame) cancelAnimationFrame(this._frame);
+        this._frame = null;
         this._observer = null;
     }
 

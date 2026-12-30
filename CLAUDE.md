@@ -49,7 +49,7 @@ The codebase follows a service-oriented facade pattern with four layers:
 
 ### Main Entry Points
 - `src/index.js` - Main exports
-- `src/core/Chessboard.js` - Main orchestrator class , initializes all services and provides public API
+- `src/core/Chessboard.js` - Main orchestrator class, initializes all services and provides public API
 
 ### Design Patterns
 - **Facade**: `Chessboard` class orchestrates all services

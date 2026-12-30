@@ -4023,6 +4023,9 @@ class PieceService {
  * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
  * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
  * POSSIBILITY OF SUCH DAMAGE.
+ *
+ * This copy has a few changes, for the variants to build on: `outcome()`, the hooks `_castlings`, `_pseudo`,
+ * `_isLegal`, `_canLeap`, `_castlingField` and `_suffix`, and moves that drop a piece on the board.
  */
 const WHITE = 'w';
 const BLACK = 'b';
@@ -4052,8 +4055,8 @@ class Move {
     before;
     after;
     constructor(chess, internal) {
-        const { color, piece, from, to, flags, captured, promotion } = internal;
-        const fromAlgebraic = algebraic(from);
+        const { color, piece, to, flags, captured, promotion } = internal;
+        const fromAlgebraic = origin(internal);
         const toAlgebraic = algebraic(to);
         this.color = color;
         this.piece = piece;
@@ -4268,6 +4271,10 @@ function algebraic(square) {
     return ('abcdefgh'.substring(f, f + 1) +
         '87654321'.substring(r, r + 1));
 }
+// Where a move comes from: a square, or "N@" for a knight that is dropped
+function origin(move) {
+    return move.drop ? `${move.piece.toUpperCase()}@` : algebraic(move.from);
+}
 function swapColor(color) {
     return color === WHITE ? BLACK : WHITE;
 }
@@ -4476,7 +4483,7 @@ function trimFen(fen) {
      * remove last two fields in FEN string as they're not needed when checking
      * for repetition
      */
-    return fen.split(' ').slice(0, 4).join(' ');
+    return fen.split(' ').slice(0, -2).join(' ');
 }
 class Chess {
     _board = new Array(128);
@@ -4590,21 +4597,7 @@ class Chess {
                 i += 8;
             }
         }
-        let castling = '';
-        if (this._castling[WHITE] & BITS.KSIDE_CASTLE) {
-            castling += 'K';
-        }
-        if (this._castling[WHITE] & BITS.QSIDE_CASTLE) {
-            castling += 'Q';
-        }
-        if (this._castling[BLACK] & BITS.KSIDE_CASTLE) {
-            castling += 'k';
-        }
-        if (this._castling[BLACK] & BITS.QSIDE_CASTLE) {
-            castling += 'q';
-        }
-        // do we have an empty castling flag?
-        castling = castling || '-';
+        const castling = this._castlingField();
         let epSquare = '-';
         /*
          * only print the ep square if en passant is a valid move (pawn is present
@@ -4649,6 +4642,11 @@ class Chess {
             this._halfMoves,
             this._moveNumber,
         ].join(' ');
+    }
+    _castlingField() {
+        const { w, b } = this._castling;
+        return [[w & BITS.KSIDE_CASTLE, 'K'], [w & BITS.QSIDE_CASTLE, 'Q'], [b & BITS.KSIDE_CASTLE, 'k'], [b & BITS.QSIDE_CASTLE, 'q']]
+            .map(([right, letter]) => (right ? letter : '')).join('') || '-';
     }
     /*
      * Called when the initial board setup is changed with put() or remove().
@@ -4936,6 +4934,19 @@ class Chess {
     isGameOver() {
         return this.isCheckmate() || this.isStalemate() || this.isDraw();
     }
+    /**
+     * How the game ended, or null
+     * @returns {{ winner: 'w'|'b'|null, reason: string }|null}
+     */
+    outcome() {
+        if (this._moves().length === 0) {
+            return this.isCheck() ? { winner: swapColor(this._turn), reason: 'checkmate' } : { winner: null, reason: 'stalemate' };
+        }
+        const draw = this.isInsufficientMaterial() ? 'insufficient material'
+            : this.isThreefoldRepetition() ? 'threefold repetition'
+                : this.isDrawByFiftyMoves() ? 'fifty moves' : null;
+        return draw && { winner: null, reason: draw };
+    }
     moves({ verbose = false, square = undefined, piece = undefined, } = {}) {
         const moves = this._moves({ square, piece });
         if (verbose) {
@@ -4986,7 +4997,7 @@ class Chess {
                     addMove(moves, us, from, to, PAWN);
                     // double square
                     to = from + PAWN_OFFSETS[us][1];
-                    if (SECOND_RANK[us] === rank(from) && !this._board[to]) {
+                    if (this._canLeap(us, from) && !this._board[to]) {
                         addMove(moves, us, from, to, PAWN, undefined, BITS.BIG_PAWN);
                     }
                 }
@@ -5037,33 +5048,10 @@ class Chess {
          */
         if (forPiece === undefined || forPiece === KING) {
             if (!singleSquare || lastSquare === this._kings[us]) {
-                // king-side castling
-                if (this._castling[us] & BITS.KSIDE_CASTLE) {
-                    const castlingFrom = this._kings[us];
-                    const castlingTo = castlingFrom + 2;
-                    if (!this._board[castlingFrom + 1] &&
-                        !this._board[castlingTo] &&
-                        !this._attacked(them, this._kings[us]) &&
-                        !this._attacked(them, castlingFrom + 1) &&
-                        !this._attacked(them, castlingTo)) {
-                        addMove(moves, us, this._kings[us], castlingTo, KING, undefined, BITS.KSIDE_CASTLE);
-                    }
-                }
-                // queen-side castling
-                if (this._castling[us] & BITS.QSIDE_CASTLE) {
-                    const castlingFrom = this._kings[us];
-                    const castlingTo = castlingFrom - 2;
-                    if (!this._board[castlingFrom - 1] &&
-                        !this._board[castlingFrom - 2] &&
-                        !this._board[castlingFrom - 3] &&
-                        !this._attacked(them, this._kings[us]) &&
-                        !this._attacked(them, castlingFrom - 1) &&
-                        !this._attacked(them, castlingTo)) {
-                        addMove(moves, us, this._kings[us], castlingTo, KING, undefined, BITS.QSIDE_CASTLE);
-                    }
-                }
+                this._castlings(moves, us, them);
             }
         }
+        this._pseudo(moves, us);
         /*
          * return all pseudo-legal moves (this includes moves that allow the king
          * to be captured)
@@ -5075,12 +5063,49 @@ class Chess {
         const legalMoves = [];
         for (let i = 0, len = moves.length; i < len; i++) {
             this._makeMove(moves[i]);
-            if (!this._isKingAttacked(us)) {
+            if (this._isLegal(us)) {
                 legalMoves.push(moves[i]);
             }
             this._undoMove();
         }
         return legalMoves;
+    }
+    // Whether a pawn can move by two squares
+    _canLeap(us, from) {
+        return SECOND_RANK[us] === rank(from);
+    }
+    // A variant adds its own moves, and takes away those it does not have
+    _pseudo() { }
+    // Whether the move just made was allowed to this side
+    _isLegal(us) {
+        return !this._isKingAttacked(us);
+    }
+    _castlings(moves, us, them) {
+        // king-side castling
+        if (this._castling[us] & BITS.KSIDE_CASTLE) {
+            const castlingFrom = this._kings[us];
+            const castlingTo = castlingFrom + 2;
+            if (!this._board[castlingFrom + 1] &&
+                !this._board[castlingTo] &&
+                !this._attacked(them, this._kings[us]) &&
+                !this._attacked(them, castlingFrom + 1) &&
+                !this._attacked(them, castlingTo)) {
+                addMove(moves, us, this._kings[us], castlingTo, KING, undefined, BITS.KSIDE_CASTLE);
+            }
+        }
+        // queen-side castling
+        if (this._castling[us] & BITS.QSIDE_CASTLE) {
+            const castlingFrom = this._kings[us];
+            const castlingTo = castlingFrom - 2;
+            if (!this._board[castlingFrom - 1] &&
+                !this._board[castlingFrom - 2] &&
+                !this._board[castlingFrom - 3] &&
+                !this._attacked(them, this._kings[us]) &&
+                !this._attacked(them, castlingFrom - 1) &&
+                !this._attacked(them, castlingTo)) {
+                addMove(moves, us, this._kings[us], castlingTo, KING, undefined, BITS.QSIDE_CASTLE);
+            }
+        }
     }
     move(move, { strict = false } = {}) {
         /*
@@ -5104,7 +5129,7 @@ class Chess {
             const moves = this._moves();
             // convert the pretty move object to an ugly move object
             for (let i = 0, len = moves.length; i < len; i++) {
-                if (move.from === algebraic(moves[i].from) &&
+                if (move.from === origin(moves[i]) &&
                     move.to === algebraic(moves[i].to) &&
                     (!('promotion' in moves[i]) || move.promotion === moves[i].promotion)) {
                     moveObj = moves[i];
@@ -5634,7 +5659,10 @@ class Chess {
      */
     _moveToSan(move, moves) {
         let output = '';
-        if (move.flags & BITS.KSIDE_CASTLE) {
+        if (move.drop) {
+            output = `${move.piece === PAWN ? '' : move.piece.toUpperCase()}@${algebraic(move.to)}`;
+        }
+        else if (move.flags & BITS.KSIDE_CASTLE) {
             output = 'O-O';
         }
         else if (move.flags & BITS.QSIDE_CASTLE) {
@@ -5657,16 +5685,13 @@ class Chess {
             }
         }
         this._makeMove(move);
-        if (this.isCheck()) {
-            if (this.isCheckmate()) {
-                output += '#';
-            }
-            else {
-                output += '+';
-            }
-        }
+        output += this._suffix();
         this._undoMove();
         return output;
+    }
+    // What is written after a move that has just been made
+    _suffix() {
+        return this.isCheck() ? (this.isCheckmate() ? '#' : '+') : '';
     }
     // convert a move from Standard Algebraic Notation (SAN) to 0x88 coordinates
     _moveFromSan(move, strict = false) {

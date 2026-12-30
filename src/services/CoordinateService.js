@@ -167,7 +167,7 @@ export class CoordinateService {
             const y = row * squareHeight;
             
             return { x, y };
-        } catch (error) {
+        } catch {
             return null;
         }
     }
@@ -207,7 +207,7 @@ export class CoordinateService {
             const colDiff = Math.abs(toCol - fromCol);
             
             return Math.sqrt(rowDiff * rowDiff + colDiff * colDiff);
-        } catch (error) {
+        } catch {
             return 0;
         }
     }
@@ -236,23 +236,6 @@ export class CoordinateService {
     }
 
     /**
-     * Sets the board orientation
-     * @param {string} orientation - 'w' for white, 'b' for black
-     * @throws {ValidationError} When orientation is invalid
-     */
-    setOrientation(orientation) {
-        if (orientation !== 'w' && orientation !== 'b') {
-            throw new ValidationError(
-                ERROR_MESSAGES.invalid_orientation + orientation,
-                'orientation',
-                orientation
-            );
-        }
-        
-        this.config.orientation = orientation;
-    }
-
-    /**
      * Gets the current orientation
      * @returns {string} Current orientation ('w' or 'b')
      */
@@ -278,13 +261,6 @@ export class CoordinateService {
         }
         
         this.config.orientation = normalizedOrientation;
-    }
-
-    /**
-     * Flips the board orientation
-     */
-    flipOrientation() {
-        this.config.orientation = this.isWhiteOriented() ? 'b' : 'w';
     }
 
     /**

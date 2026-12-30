@@ -1,5 +1,43 @@
 # Changelog
 
+## 2.5.0
+
+Every export, method and option of 2.4.0 is still there.
+
+New:
+
+- Pieces can be dragged with a finger or a pen.
+- The board is played from the keyboard, and a screen reader is told what is on each square and each move. `keyboard` and `labels` are the options. An element with a `role` of its own, or hidden with `aria-hidden`, is left as it is.
+- Types for TypeScript.
+- `@alepot55/chessboardjs/pieces`: the default pieces with no file to serve.
+- `premove`, with `onPremove`, `getPremove()` and `cancelPremove()`.
+- `drawable`, `shapes()` and `onShapes`: arrows and circles.
+- `coordinates` and `checkHighlight`.
+- `id` takes an element too.
+- A position can be the first part of a FEN, or `"empty"`.
+- `size: "auto"` follows the container when it changes size.
+- A visitor who asks the system for less motion sees none.
+
+Changes how a page looks or behaves:
+
+- The last move is marked after a move from code too, and the marks follow undo. `moveHighlight: false` takes them away: the option did nothing before.
+- `animationStyle: "sequential"` moves the pieces one after the other, where it faded all of them in again.
+- `captureStyle` is used for the captures of a hand too.
+- The squares are inside eight `.board-row` elements, which take no space.
+- `destroy()` gives the element back its class and style.
+- `dist/chessboard.umd.js` and `dist/chessboard.iife.js` are minified.
+- The classes `.fade-in` and `.bounce`, which the board did not use, are gone from the stylesheet.
+
+Fixed:
+
+- `lastMove()`, `validateFen()`, `Chessboard.registerTemplate()` and `isValidPosition()` threw.
+- A position given as an object could castle with rooks that were not there.
+- `orientation: "white"` and `movableColors: "white"` were accepted and not understood.
+- Two boards on one page shared size and colours.
+- A second move by hand could stop `onMoveEnd` from being called for the first.
+- The right button of the mouse dragged pieces.
+- `whiteSquare`, `blackSquare`, `hintColor` and `highlight` refused colours such as `oklch()` and `var()`.
+
 ## 2.4.0
 
 Changes how a page looks or behaves:

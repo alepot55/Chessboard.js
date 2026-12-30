@@ -238,7 +238,7 @@ export class Logger {
             // Test localStorage availability
             localStorage.setItem('test', 'test');
             localStorage.removeItem('test');
-        } catch (error) {
+        } catch {
             this.config.enableStorage = false;
             console.warn('localStorage not available, disabling log storage');
         }
@@ -403,7 +403,7 @@ export class Logger {
  * Default logger instance
  * @type {Logger}
  */
-export const logger = new Logger();
+export const logger = /*#__PURE__*/ new Logger();
 
 /**
  * Creates a logger with specific configuration

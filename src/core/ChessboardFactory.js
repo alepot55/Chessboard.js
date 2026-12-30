@@ -5,11 +5,8 @@
  */
 
 import { Chessboard } from './Chessboard.js';
-import { ChessboardConfig } from './ChessboardConfig.js';
 import { ValidationService } from '../services/ValidationService.js';
 import { ConfigurationError } from '../errors/ChessboardError.js';
-import { logger } from '../utils/logger.js';
-import { PerformanceMonitor } from '../utils/performance.js';
 
 /**
  * Factory class for creating and managing chessboard instances
@@ -23,8 +20,6 @@ export class ChessboardFactory {
     constructor() {
         this.instances = new Map();
         this.validationService = new ValidationService();
-        this.performanceMonitor = new PerformanceMonitor();
-        this.logger = logger.child('ChessboardFactory');
         
         // Default configuration templates
         this.templates = new Map();
@@ -99,7 +94,6 @@ export class ChessboardFactory {
      * @throws {ConfigurationError} If configuration is invalid
      */
     create(containerId, config = {}, template = null) {
-        this.performanceMonitor.startMeasure('chessboard-creation');
         
         try {
             // Validate container ID
@@ -118,10 +112,9 @@ export class ChessboardFactory {
             if (template) {
                 const templateConfig = this.templates.get(template);
                 if (!templateConfig) {
-                    this.logger.warn(`Template "${template}" not found, using default configuration`);
+                    console.warn(`Template "${template}" not found, using default configuration`);
                 } else {
                     finalConfig = { ...templateConfig, ...config };
-                    this.logger.info(`Using template "${template}" for chessboard creation`);
                 }
             }
 
@@ -130,6 +123,9 @@ export class ChessboardFactory {
 
             // Validate configuration
             this.validationService.validateConfig(finalConfig);
+
+            // One board for each element
+            if (this.instances.has(containerId)) this.destroy(containerId);
 
             // Create chessboard instance
             const chessboard = new Chessboard(finalConfig);
@@ -143,16 +139,9 @@ export class ChessboardFactory {
                 container
             });
 
-            this.performanceMonitor.endMeasure('chessboard-creation');
-            this.logger.info(`Created chessboard instance for container: ${containerId}`, {
-                template,
-                configKeys: Object.keys(finalConfig)
-            });
-
             return chessboard;
         } catch (error) {
-            this.performanceMonitor.endMeasure('chessboard-creation');
-            this.logger.error('Failed to create chessboard instance', { containerId, error });
+            console.error('Failed to create chessboard instance', { containerId, error });
             throw error;
         }
     }
@@ -205,7 +194,7 @@ export class ChessboardFactory {
     destroy(containerId) {
         const instance = this.instances.get(containerId);
         if (!instance) {
-            this.logger.warn(`Instance not found for destruction: ${containerId}`);
+            console.warn(`Instance not found for destruction: ${containerId}`);
             return false;
         }
 
@@ -215,11 +204,9 @@ export class ChessboardFactory {
             
             // Remove from instances map
             this.instances.delete(containerId);
-            
-            this.logger.info(`Destroyed chessboard instance: ${containerId}`);
             return true;
         } catch (error) {
-            this.logger.error(`Failed to destroy chessboard instance: ${containerId}`, { error });
+            console.error(`Failed to destroy chessboard instance: ${containerId}`, { error });
             return false;
         }
     }
@@ -228,16 +215,7 @@ export class ChessboardFactory {
      * Destroys all chessboard instances
      */
     destroyAll() {
-        const containerIds = Array.from(this.instances.keys());
-        let destroyed = 0;
-
-        for (const containerId of containerIds) {
-            if (this.destroy(containerId)) {
-                destroyed++;
-            }
-        }
-
-        this.logger.info(`Destroyed ${destroyed} chessboard instances`);
+        Array.from(this.instances.keys()).forEach((containerId) => this.destroy(containerId));
     }
 
     /**
@@ -266,10 +244,9 @@ export class ChessboardFactory {
         }
 
         // Validate template configuration
-        this.validationService.validateConfig(config);
+        this.validationService.validateConfig({ ...config, id: 'template' });
 
         this.templates.set(name, { ...config });
-        this.logger.info(`Registered template: ${name}`, { configKeys: Object.keys(config) });
     }
 
     /**
@@ -278,11 +255,7 @@ export class ChessboardFactory {
      * @returns {boolean} True if template was removed, false if not found
      */
     removeTemplate(name) {
-        const removed = this.templates.delete(name);
-        if (removed) {
-            this.logger.info(`Removed template: ${name}`);
-        }
-        return removed;
+        return this.templates.delete(name);
     }
 
     /**
@@ -319,12 +292,12 @@ export class ChessboardFactory {
                 instances.push({ containerId, instance, success: true });
             } catch (error) {
                 errors.push({ containerId: config.containerId, error, success: false });
-                this.logger.error(`Failed to create instance for ${config.containerId}`, { error });
+                console.error(`Failed to create instance for ${config.containerId}`, { error });
             }
         }
 
         if (errors.length > 0) {
-            this.logger.warn(`Failed to create ${errors.length} out of ${configurations.length} instances`);
+            console.warn(`Failed to create ${errors.length} out of ${configurations.length} instances`);
         }
 
         return { instances, errors };
@@ -338,7 +311,7 @@ export class ChessboardFactory {
         const stats = {
             activeInstances: this.instances.size,
             availableTemplates: this.templates.size,
-            performance: this.performanceMonitor.getMetrics(),
+            performance: {},
             validation: this.validationService.getCacheStats()
         };
 
@@ -351,7 +324,6 @@ export class ChessboardFactory {
     dispose() {
         this.destroyAll();
         this.validationService.destroy();
-        this.performanceMonitor.destroy();
         this.templates.clear();
     }
 }

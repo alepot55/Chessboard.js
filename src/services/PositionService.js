@@ -50,15 +50,30 @@ export class PositionService {
             return DEFAULT_STARTING_POSITION;
         }
         
-        if (this.validateFen(position)) {
-            return position;
-        }
-        
         if (STANDARD_POSITIONS[position]) {
             return STANDARD_POSITIONS[position];
         }
-        
-        throw new ValidationError(ERROR_MESSAGES.invalid_position + position, 'position', position);
+
+        if (/^\s*[prnbqk1-8]+(\/[prnbqk1-8]+){7}\s*$/i.test(position)) return this._convertPlacement(position.trim());
+
+        // chess.js says what is wrong with it, if anything is
+        return position;
+    }
+
+    /**
+     * Only the first part of a FEN, which says where the pieces are: white moves, as for an object
+     * @private
+     */
+    _convertPlacement(placement) {
+        const pieces = {};
+        const rows = placement.split('/').map((row) => row.replace(/\d/g, (empty) => '.'.repeat(empty)));
+        if (rows.some((row) => row.length !== 8)) return placement;
+        rows.forEach((row, i) => [...row].forEach((letter, col) => {
+            if (letter === '.') return;
+            const type = letter.toLowerCase();
+            pieces[BOARD_LETTERS[col] + (8 - i)] = type + (letter === type ? 'b' : 'w');
+        }));
+        return this._convertObjectPosition(pieces);
     }
 
     /**
@@ -84,7 +99,9 @@ export class PositionService {
                         empty = 0;
                     }
                     // Convert piece notation: white pieces become uppercase, black remain lowercase
-                    const fenPiece = piece[1] === 'w' ? piece[0].toUpperCase() : piece[0].toLowerCase();
+                    // Either order, as everywhere else: "wq" and "qw". A bishop is the only piece with the letter of a colour
+                    const [type, color] = 'prnbqk'.includes(piece[0]) && 'wb'.includes(piece[1]) ? piece : [piece[1], piece[0]];
+                    const fenPiece = color === 'w' ? type.toUpperCase() : type.toLowerCase();
                     rowParts.push(fenPiece);
                 } else {
                     empty++;
@@ -98,7 +115,14 @@ export class PositionService {
             parts.push(rowParts.join(''));
         }
         
-        return parts.join('/') + ' w KQkq - 0 1';
+        // The right to castle needs a king and a rook that can still have never moved
+        const stands = (piece, square) => [piece, piece[1] + piece[0]].includes(position[square]);
+        const rights = [['K', 'w1', 'h1'], ['Q', 'w1', 'a1'], ['k', 'b8', 'h8'], ['q', 'b8', 'a8']]
+            .filter(([, side, corner]) => stands(`k${side[0]}`, `e${side[1]}`) && stands(`r${side[0]}`, corner))
+            .map(([letter]) => letter)
+            .join('');
+
+        return `${parts.join('/')} w ${rights || '-'} - 0 1`;
     }
 
     /**
@@ -125,12 +149,22 @@ export class PositionService {
     }
 
     /**
+     * The last move of the game, without going through the ones before
+     * @returns {{ from: string, to: string }|null}
+     */
+    lastMove() {
+        const move = this.game?._history[this.game._history.length - 1]?.move;
+        const name = (square) => BOARD_LETTERS[square & 15] + (8 - (square >> 4));
+        return move ? { from: name(move.from), to: name(move.to) } : null;
+    }
+
+    /**
      * Validates a FEN string
      * @param {string} fen - FEN string to validate
      * @returns {boolean} True if valid, false otherwise
      */
     validateFen(fen) {
-        return validateFen(fen);
+        return validateFen(fen).ok;
     }
 
     /**

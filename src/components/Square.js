@@ -1,236 +1,161 @@
-import Piece from "./Piece.js";
+const FILES = 'abcdefgh';
 
+/** One of the 64 squares: its element, its piece and its marks */
 class Square {
-
     constructor(row, col) {
         this.row = row;
         this.col = col;
         this.id = this.getId();
-        this.element = this.createElement();
         this.piece = null;
+        this._hint = null;
+        this._cover = null;
+        this._choice = null;
+        this.element = this.createElement();
     }
 
-    getPiece() {
-        return this.piece;
-    }
+    getId() { return FILES[this.col - 1] + this.row; }
 
-    opposite() {
-        this.row = 9 - this.row;
-        this.col = 9 - this.col;
-        this.id = this.getId();
-        this.element = this.resetElement();
-    }
-
-    isWhite() {
-        return (this.row + this.col) % 2 !== 0; // a1, 1 + 1, is dark
-    }
-
-    getId() {
-        let letters = 'abcdefgh';
-        let letter = letters[this.col - 1];
-        return letter + this.row;
-    }
-
-    resetElement() {
-        this.element.id = this.id;
-        this.element.className = '';
-        this.element.classList.add('square');
-        this.element.classList.add(this.isWhite() ? 'whiteSquare' : 'blackSquare');
-    }
+    isWhite() { return (this.row + this.col) % 2 !== 0; } // a1, 1 + 1, is dark
 
     createElement() {
-        let element = document.createElement('div');
+        const element = document.createElement('div');
         element.id = this.id;
-        element.classList.add('square');
-        element.classList.add(this.isWhite() ? 'whiteSquare' : 'blackSquare');
+        element.className = `square ${this.isWhite() ? 'whiteSquare' : 'blackSquare'}`;
+        element.dataset.square = this.id;
+        // The coordinates are drawn from these, on the two edges of each side
+        if (this.row === 1 || this.row === 8) element.dataset.file = FILES[this.col - 1];
+        if (this.col === 1 || this.col === 8) element.dataset.rank = this.row;
         return element;
     }
 
-    getElement() {
-        return this.element;
+    getElement() { return this.element; }
+
+    getBoundingClientRect() { return this.element.getBoundingClientRect(); }
+
+    addEventListener(event, callback) { this.element.addEventListener(event, callback); }
+
+    // --- The piece ---
+
+    getPiece() { return this.piece; }
+
+    hasPiece() { return this.piece !== null; }
+
+    getColor() { return this.piece ? this.piece.getColor() : null; }
+
+    /**
+     * Puts a piece here, in place of the one there was
+     * @param {Piece} piece
+     */
+    putPiece(piece) {
+        if (this.piece && this.piece !== piece) this.removePiece();
+        this.piece = piece;
+        if (piece?.element) this.element.appendChild(piece.element);
     }
 
-    getBoundingClientRect() {
-        return this.element.getBoundingClientRect();
-    }
+    replacePiece(piece) { this.putPiece(piece); }
 
+    /**
+     * Lets go of the piece
+     * @param {boolean} [preserve=false] - Keep its image: it is going somewhere else
+     */
     removePiece(preserve = false) {
-        if (!this.piece) {
-            return null;
-        }
-        // Only destroy the piece if not preserving (i.e., not moving)
-        if (!preserve && typeof this.piece.destroy === 'function') {
-            this.piece.destroy();
-        }
+        if (!preserve) this.piece?.destroy();
         this.piece = null;
         return null;
     }
 
-    /**
-     * Forcefully removes all pieces from this square
-     */
+    /** Takes away the piece and any image left behind */
     forceRemoveAllPieces() {
-        // Best practice: destroy the piece object if present
-        if (this.piece && typeof this.piece.destroy === 'function') {
-            this.piece.destroy();
-            this.piece = null;
-        }
-        // Remove any orphaned img.piece elements from the DOM
-        const pieceElements = this.element.querySelectorAll('img.piece');
-        pieceElements.forEach(element => {
-            if (element.parentNode === this.element) {
-                this.element.removeChild(element);
-            }
-        });
+        this.removePiece();
+        this.element.querySelectorAll('img.piece').forEach((image) => image.parentNode === this.element && image.remove());
     }
 
-    /**
-     * Replaces the current piece with a new one efficiently
-     * @param {Piece} newPiece - The new piece to place
-     */
-    replacePiece(newPiece) {
-        // If there's an existing piece, remove it first
-        if (this.piece) {
-            this.removePiece();
-        }
+    // --- The marks ---
 
-        // Add the new piece
-        this.putPiece(newPiece);
-
-        // Ensure the piece is properly displayed
-        newPiece.element.style.opacity = '1';
-    }
-
-    addEventListener(event, callback) {
-        this.element.addEventListener(event, callback);
-    }
-
-    putPiece(piece) {
-        // If there's already a piece, destroy it to avoid orphaned DOM elements
-        if (this.piece) {
-            this.removePiece(false);
-        }
-        this.piece = piece;
-        if (piece && piece.element) {
-            this.element.appendChild(piece.element);
-        }
+    _put(className) {
+        const element = document.createElement('div');
+        element.className = className;
+        this.element.appendChild(element);
+        return element;
     }
 
     putHint(catchable) {
-        if (this.element.querySelector('.hint')) {
-            return;
-        }
-        let hint = document.createElement("div");
-        hint.classList.add('hint');
-        this.element.appendChild(hint);
-        if (catchable) {
-            hint.classList.add('catchable');
-        }
+        this._hint ??= this._put(catchable ? 'hint catchable' : 'hint');
     }
 
     removeHint() {
-        let hint = this.element.querySelector('.hint');
-        if (hint) {
-            this.element.removeChild(hint);
-        }
+        this._hint?.remove();
+        this._hint = null;
     }
 
-    select() {
-        this.element.classList.add(this.isWhite() ? 'selectedSquareWhite' : 'selectedSquareBlack');
-    }
+    hasHint() { return this._hint !== null; }
 
-    deselect() {
-        this.element.classList.remove('selectedSquareWhite');
-        this.element.classList.remove('selectedSquareBlack');
-    }
+    select() { this.element.classList.add(this.isWhite() ? 'selectedSquareWhite' : 'selectedSquareBlack'); }
 
-    moved() {
-        this.element.classList.add(this.isWhite() ? 'movedSquareWhite' : 'movedSquareBlack');
-    }
+    deselect() { this.element.classList.remove('selectedSquareWhite', 'selectedSquareBlack'); }
 
-    unmoved() {
-        this.element.classList.remove('movedSquareWhite');
-        this.element.classList.remove('movedSquareBlack');
-    }
+    moved() { this.element.classList.add(this.isWhite() ? 'movedSquareWhite' : 'movedSquareBlack'); }
 
-    highlight() {
-        this.element.classList.add('highlighted');
-    }
+    unmoved() { this.element.classList.remove('movedSquareWhite', 'movedSquareBlack'); }
 
-    dehighlight() {
-        this.element.classList.remove('highlighted');
-    }
+    premoved() { this.element.classList.add('premoved'); }
+
+    unpremoved() { this.element.classList.remove('premoved'); }
+
+    checked() { this.element.classList.add('checkedSquare'); }
+
+    unchecked() { this.element.classList.remove('checkedSquare'); }
+
+    highlight() { this.element.classList.add('highlighted'); }
+
+    dehighlight() { this.element.classList.remove('highlighted'); }
+
+    // --- Promotion ---
 
     putCover(callback) {
-        let cover = document.createElement("div");
-        cover.classList.add('square');
-        cover.classList.add('cover');
-        this.element.appendChild(cover);
-        cover.addEventListener('click', (e) => {
-            e.stopPropagation();
+        this.removeCover();
+        this._cover = this._put('square cover');
+        this._cover.addEventListener('click', (event) => {
+            event.stopPropagation();
             callback();
         });
     }
 
     removeCover() {
-        let cover = this.element.querySelector('.cover');
-        if (cover) {
-            this.element.removeChild(cover);
-        }
+        this._cover?.remove();
+        this._cover = null;
     }
 
     putPromotion(src, callback) {
-        let choice = document.createElement("div");
-        choice.classList.add('square');
-        choice.classList.add('choice');
-        this.element.appendChild(choice);
-        let img = document.createElement("img");
-        img.classList.add("piece");
-        img.classList.add("choicable");
-        img.src = src;
-        choice.appendChild(img);
-        choice.addEventListener('click', (e) => {
-            e.stopPropagation();
+        this.removePromotion();
+        this._choice = this._put('square choice');
+        const image = document.createElement('img');
+        image.className = 'piece choicable';
+        image.alt = '';
+        image.draggable = false;
+        image.src = src;
+        this._choice.appendChild(image);
+        this._choice.addEventListener('click', (event) => {
+            event.stopPropagation();
             callback();
         });
-
     }
 
-    hasPromotion() {
-        return this.element.querySelector('.choice') !== null;
-    }
+    hasPromotion() { return this._choice !== null; }
 
     removePromotion() {
-        let choice = this.element.querySelector('.choice');
-        if (choice) {
-            choice.removeChild(choice.firstChild);
-            this.element.removeChild(choice);
-        }
+        this._choice?.remove();
+        this._choice = null;
     }
 
     destroy() {
-        // Remove all piece DOM nodes and clear reference
-        this.forceRemoveAllPieces();
+        this.removePiece();
         this.element.remove();
-        this.piece = null;
-    }
-
-    hasPiece() {
-        return this.piece !== null;
-    }
-
-    getColor() {
-        return this.piece ? this.piece.getColor() : null;
     }
 
     check() {
-        if (this.row < 1 || this.row > 8) {
-            throw new Error("Invalid square: row is out of bounds");
-        }
-        if (this.col < 1 || this.col > 8) {
-            throw new Error("Invalid square: col is out of bounds");
-        }
-
+        if (this.row < 1 || this.row > 8) throw new Error('Invalid square: row is out of bounds');
+        if (this.col < 1 || this.col > 8) throw new Error('Invalid square: col is out of bounds');
     }
 }
 

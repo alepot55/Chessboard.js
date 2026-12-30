@@ -1,0 +1,17 @@
+{
+  "name": "chessboardjs-bench",
+  "private": true,
+  "type": "module",
+  "description": "Measures this board and four others in the same browser",
+  "scripts": { "start": "node run.js" },
+  "dependencies": {
+    "@lichess-org/chessground": "10.5.0",
+    "chess.js": "1.4.0",
+    "cm-chessboard": "8.15.8",
+    "esbuild": "^0.28.2",
+    "gchessboard": "1.4.0",
+    "react": "^19.3.1",
+    "react-chessboard": "5.12.4",
+    "react-dom": "^19.3.1"
+  }
+}

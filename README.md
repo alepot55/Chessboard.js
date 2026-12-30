@@ -1,6 +1,6 @@
 # Chessboard.js
 
-A chess board for web pages, with no framework. It draws the position, refuses illegal moves and knows when the game is over.
+A chess board for web pages, with no framework. It draws the position, refuses illegal moves and knows when the game is over. Moves are made with a mouse, a finger or the keyboard, and a screen reader hears them.
 
 <p><a href="https://alepot55.github.io/alepot55/projects/chessboard-js/"><picture>
   <source media="(min-width: 768px) and (prefers-color-scheme: dark)" srcset=".github/readme/board-wide-dark.svg">
@@ -15,8 +15,8 @@ Paul Morphy's last move, Paris 1858: the green dots are where the rook can go, a
 
 ```html
 <!doctype html>
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@alepot55/chessboardjs@2.4.0/dist/chessboard.css">
-<script src="https://cdn.jsdelivr.net/npm/@alepot55/chessboardjs@2.4.0/dist/chessboard.iife.js"></script>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@alepot55/chessboardjs@2.5.0/dist/chessboard.css">
+<script src="https://cdn.jsdelivr.net/npm/@alepot55/chessboardjs@2.5.0/dist/chessboard.iife.js"></script>
 
 <div id="board"></div>
 <p id="said">Click the rook, then the square at the top of its column.</p>
@@ -25,7 +25,7 @@ Paul Morphy's last move, Paris 1858: the green dots are where the rook can go, a
   const board = new Chessboard({
     id: "board",
     size: 400,
-    piecesPath: "https://cdn.jsdelivr.net/npm/@alepot55/chessboardjs@2.4.0/assets/themes/default",
+    piecesPath: "https://cdn.jsdelivr.net/npm/@alepot55/chessboardjs@2.5.0/assets/themes/default",
     position: "1n2kb1r/p4ppp/4q3/4p1B1/4P3/8/PPP2PPP/2KR4 w k - 0 17",
     whiteSquare: "#f4f4f4",
     blackSquare: "#c4c4c4",
@@ -41,22 +41,58 @@ Paul Morphy's last move, Paris 1858: the green dots are where the rook can go, a
 
 ```bash
 npm i @alepot55/chessboardjs
-mkdir -p public
-cp -r node_modules/@alepot55/chessboardjs/assets/themes/default public/pieces
 ```
 
 ```js
 import Chessboard from "@alepot55/chessboardjs"
-import "@alepot55/chessboardjs/dist/chessboard.css"
+import pieces from "@alepot55/chessboardjs/pieces"
+import "@alepot55/chessboardjs/style.css"
 
-const board = new Chessboard({ id: "board", piecesPath: "/pieces", size: 400 })
+const board = new Chessboard({ id: "board", piecesPath: pieces })
 
 board.movePiece("e2e4", { animate: false })
 board.getLegalMoves("g8").map((move) => move.san) // ["Nh6", "Nf6"]
 board.turn() // "b"
 ```
 
-The page needs an element with that `id`, and `public` stands for the folder your bundler serves as it is. The package loads as an ES module, with `require()`, or with the script tag above.
+`id` is the `id` of an element, or the element itself. The package loads as an ES module, with `require()`, or with the script tag above, and carries its TypeScript types.
+
+<details>
+<summary><b>In React</b></summary>
+
+```jsx
+import { useEffect, useRef } from "react"
+import Chessboard from "@alepot55/chessboardjs"
+import pieces from "@alepot55/chessboardjs/pieces"
+import "@alepot55/chessboardjs/style.css"
+
+export function Board({ position = "start", onMoveEnd }) {
+  const element = useRef(null)
+  const board = useRef(null)
+  const heard = useRef(onMoveEnd)
+
+  useEffect(() => {
+    heard.current = onMoveEnd
+  })
+
+  useEffect(() => {
+    board.current = new Chessboard({
+      id: element.current,
+      piecesPath: pieces,
+      onMoveEnd: (move) => heard.current?.(move, board.current),
+    })
+    return () => board.current.destroy()
+  }, [])
+
+  useEffect(() => {
+    if (board.current.fen() !== position) board.current.setPosition(position)
+  }, [position])
+
+  return <div ref={element} />
+}
+```
+
+</details>
 
 ## Pieces
 
@@ -67,26 +103,51 @@ The page needs an element with that `id`, and `public` stands for the folder you
   <img src=".github/readme/pieces-narrow-light.svg" width="100%" alt="The two sets of 12 pieces in the package, default and alepot, over their file names: kw, qw, rw, bw, nw, pw for white and kb, qb, rb, bb, nb, pb for black.">
 </picture></p>
 
-The package has two sets, in `assets/themes/default` and `assets/themes/alepot`. `piecesPath` is the address of a folder with these 12 files, `kw.svg` to `pb.svg`, so a set of your own works too.
+`@alepot55/chessboardjs/pieces` is the `default` set inside a script, with no file to serve. Both sets are also files, in `assets/themes/default` and `assets/themes/alepot`: copy a folder where the page can reach it and give its address, `piecesPath: "/pieces"`. A set of your own works too, with the same 12 names.
 
 ## What it does, and what it does not
 
 | It does | It does not |
 | --- | --- |
-| Moves by two clicks or taps, by dragging with a mouse, and from code | Drag a piece with a finger: tap it, then the square |
-| Marks a square from code | Play against you: it has the rules, no engine |
-| Castling, en passant, and a choice of piece on promotion | Work from the keyboard or name its pieces to a screen reader |
-| Check, checkmate, stalemate and the other draws | Write the coordinates along the edge |
-| Undo, redo, FEN, PGN, and the legal moves of a square | Follow a container that changes size: call `resizeBoard(400)` |
-| Either side at the bottom, your own colours and pieces | Give two boards on one page different sizes or colours |
+| Moves by two clicks or taps, by dragging with a mouse or a finger, from the keyboard, and from code | Play against you: it has the rules, no engine |
+| Tells a screen reader what is on each square and each move, in the words you give it | Chess960 or other variants |
+| Castling, en passant, and a choice of piece on promotion | Boards that are not 8 by 8 |
+| Check, checkmate, stalemate and the other draws | Clocks, a list of moves, an evaluation bar |
+| Undo, redo, FEN, PGN, and the legal moves of a square | |
+| Premoves, arrows and circles, coordinates, the last move and the king in check, when you ask for them | |
+| Follows a container that changes size, and a visitor who asks for less motion | |
 
-## Coming from 2.3.0
+### Keyboard
 
-**The two colours are now the right way round.** In 2.3.0 a1 came out light, and on a chess board it is dark. If your page passed `whiteSquare` and `blackSquare` swapped to make up for it, swap them back.
+Tab reaches the board, the arrows move over it, Enter picks a piece up and puts it down, Escape lets it go. `e` and then `4` goes to e4.
 
-**A tap counts once.** A page that stopped `touchstart` on the board can let it through again.
+This is on when a hand can move the pieces. If the element has a `role` of its own or is hidden with `aria-hidden`, the page speaks for itself and the board adds nothing. `keyboard: true` or `false` decides in any case.
 
-Everything else that changed is in [CHANGELOG.md](CHANGELOG.md).
+## Next to other boards
+
+Measured in Chromium 159 on 30 December 2026 by [`bench/run.js`](bench/run.js), which does the same to each board: it drags e2 to e4 with a finger, plays it with the keys the board documents, and tries e2 to e5.
+
+| | Version | Licence | KB | KB with rules | Finger | Keys | Refuses e2 to e5 by itself | Pieces a screen reader is told, of 32 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| **Chessboard.js** | 2.5.0 | ISC | 31.1 | 31.1 | yes | yes | yes | 32 |
+| [gchessboard](https://github.com/mganjoo/gchessboard) | 1.4.0 | MIT | 13.9 | 25.8 | yes | yes | no | 32 |
+| [cm-chessboard](https://github.com/shaack/cm-chessboard), with its accessibility extension | 8.15.8 | MIT | 8.4 | 20.3 | yes | yes | no | 32 |
+| [chessground](https://github.com/lichess-org/chessground) | 10.5.0 | GPL-3.0 | 12.2 | 24.1 | yes | no | no | 0 |
+| [react-chessboard](https://github.com/Clariity/react-chessboard) | 5.12.4 | MIT | 22.1 | 34.0 | yes | yes | no | 0 |
+
+KB are of JavaScript, minified and gzipped, without pieces and styles. "With rules" adds chess.js to the boards that leave the rules to the page. React is not counted.
+
+The others are smaller, and leave the rules to you: a better choice for a variant, for a position that is only shown, or for a page that already has chess.js. In a React page, react-chessboard is a component and this is not.
+
+## Coming from 2.4.0
+
+Every method and option of 2.4.0 is still there. A page may look different in three ways:
+
+- The last move stays marked after a move from code too. `moveHighlight: false` takes the marks away.
+- With `size: "auto"` the board follows its container.
+- The squares are inside eight `.board-row` elements, so `#board > .square` in your own styles becomes `#board .square`.
+
+Everything else is in [CHANGELOG.md](CHANGELOG.md).
 
 ## Reference
 
@@ -99,7 +160,7 @@ Those that move pieces take `{ animate: false }` as last argument.
 | --- | --- |
 | `fen()`, `getPosition()` | The position as FEN |
 | `position()` | The position as an object: `{ e1: "kw", ... }` |
-| `setPosition(position)` | `"start"`, a FEN, or an object like the one above |
+| `setPosition(position)` | `"start"`, `"empty"`, a FEN or its first part, or an object like the one above |
 | `reset()` | Back to the `position` of the options |
 | `clear()` | Takes every piece off |
 
@@ -110,6 +171,8 @@ Those that move pieces take `{ animate: false }` as last argument.
 | `getLegalMoves("e2")` | The moves of one square: `from`, `to`, `san` and more |
 | `undoMove()`, `redoMove()` | The move taken back or played again |
 | `getHistory()` | The moves so far: `["e4", "e5"]` |
+| `lastMove()` | `{ from: "e2", to: "e4" }`, or `null` |
+| `getPremove()`, `cancelPremove()` | The move waiting for its turn |
 
 | Pieces | |
 | --- | --- |
@@ -128,8 +191,9 @@ Those that move pieces take `{ animate: false }` as last argument.
 | Board | |
 | --- | --- |
 | `flipBoard()`, `setOrientation("b")`, `getOrientation()` | The side at the bottom |
-| `resizeBoard(500)` | Pixels, 50 to 3000 |
+| `resizeBoard(500)` | Pixels, 50 to 3000, or `"auto"` |
 | `highlight("e4")`, `dehighlight("e4")` | Marks a square until the next move or selection |
+| `shapes([{ from: "g1", to: "f3" }, { from: "e4", color: "red" }])` | Draws arrows and circles in place of those before. With nothing, returns them |
 | `getConfig()`, `setConfig({ hints: false })` | The options, and some of them changed. A wrong value throws and changes nothing |
 | `rebuild()` | Draws the board again from its options. The game is lost |
 | `destroy()` | Empties the element and lets go of it |
@@ -147,10 +211,11 @@ Each one with its default.
 
 | Board | |
 | --- | --- |
-| `id` | The `id` of the element. Required |
-| `position: "start"` | `"start"`, a FEN, or `{ e1: "kw", e8: "kb" }` |
+| `id` | The `id` of the element, or the element. Required |
+| `position: "start"` | `"start"`, `"empty"`, a FEN or its first part, or `{ e1: "kw", e8: "kb" }` |
 | `orientation: "w"` | `"w"` or `"b"`, the side at the bottom |
-| `size: "auto"` | Pixels, 50 to 2000, or the size of the element when the board is made |
+| `size: "auto"` | Pixels, 50 to 2000, or as large as the container, also when that changes |
+| `coordinates: false` | Letters and numbers along the edge |
 | `piecesPath` | A folder of 12 files. A function or an object that turns `"qw"` into an address works too |
 | `ratio: 0.9` | The part of its square a piece fills |
 
@@ -164,6 +229,15 @@ Left out, `piecesPath` is `"../assets/themes/default"`, seen from the page.
 | `draggable: true` | Moves by dragging |
 | `clickable: true` | Moves by two clicks |
 | `hints: true` | Legal moves under the pointer. A selected piece shows them in any case |
+| `premove: false` | The side of `movableColors` can move before its turn. The move is played when the turn comes, if it is legal then |
+| `drawable: false` | Arrows and circles with the right button. Shift makes them red, Alt blue, both yellow |
+| `keyboard: "auto"` | `true` or `false` to decide by yourself |
+| `labels` | The words for a screen reader: `{ pieces: { p: "pedone" }, empty: "vuota" }`. Those left out stay in English. All of them are in the types |
+
+| Marks | |
+| --- | --- |
+| `moveHighlight: true` | The two squares of the last move |
+| `checkHighlight: false` | The king in check |
 
 | Motion | |
 | --- | --- |
@@ -173,12 +247,12 @@ Left out, `piecesPath` is `"../assets/themes/default"`, seen from the page.
 | `moveArcHeight: 0.3` | For `arc` and `hop`: part of the distance, up to 1 |
 | `landingEffect: "none"` | `none`, `bounce`, `pulse`, `settle` |
 | `landingDuration: 150` | Milliseconds, up to 2000 |
-| `captureStyle: "fade"` | `fade`, `shrink`, `explode`, `instant`. For captures played from code |
+| `captureStyle: "fade"` | `fade`, `shrink`, `explode`, `instant` |
 | `appearanceStyle: "fade"` | `fade`, `pulse`, `pop`, `drop`, `instant`. For pieces that enter the board |
 | `captureTime: "fast"` | Like `moveTime`, and so is `appearanceTime` |
 | `snapbackTime: "fast"` | An illegal drag on its way back |
 | `flipMode: "visual"` | `visual` turns the board at once, `animate` lets the pieces travel, `none` leaves the drawing alone |
-| `animationStyle: "simultaneous"` | The rook castles with the king. `sequential`: after it, and a move from code fades in every piece again |
+| `animationStyle: "simultaneous"` | The rook castles with the king. `sequential`: after it, and a new position moves its pieces one after the other |
 
 When several pieces move from code, each starts `simultaneousAnimationDelay` after the one before: 100 milliseconds.
 
@@ -189,11 +263,12 @@ When several pieces move from code, each starts `simultaneousAnimationDelay` aft
 | `movedSquareWhite`, `movedSquareBlack` | `#f1f1a0`, `#e9e981` |
 | `hintColor` | `#ababaa` |
 | `highlight`, under a dragged piece | `yellow` |
+| `checkedSquare`, `premoveSquare` | `#e0442f`, `#7f9fbf` |
 | `choiceSquare`, `coverSquare`, on promotion | `white`, `black` |
 
-`whiteSquare`, `blackSquare`, `hintColor` and `highlight` take hex, `rgb(0, 0, 0)` or a basic name such as `white`; the others take any CSS colour.
+They take any CSS colour, `var(--mine)` too.
 
-These are accepted and change nothing: `onlyLegalMoves`, `moveHighlight`, `overHighlight`, `dragStyle`, `dragScale`, `dragOpacity`, `snapbackEasing`, `dropCenterTime`, `dropCenterAnimation`, `fadeTime`, `fadeAnimation`, `moveAnimation`.
+These are accepted and change nothing: `onlyLegalMoves`, `overHighlight`, `dragStyle`, `dragScale`, `dragOpacity`, `dropCenterTime`, `dropCenterAnimation`, `fadeTime`, `fadeAnimation`, `moveAnimation`.
 
 </details>
 
@@ -211,6 +286,8 @@ These are accepted and change nothing: `onlyLegalMoves`, `moveHighlight`, `overH
 | `onDragMove(from, to, piece)` | It moves over the board. `to` is `null` outside it |
 | `onDrop(from, to, piece)` | It is let go |
 | `onSnapbackEnd(square, piece)` | The move was refused and the piece goes back |
+| `onPremove(move)` | A move is waiting for its turn: `move.from`, `move.to` |
+| `onShapes(shapes)` | An arrow or a circle was drawn or taken away by hand |
 
 </details>
 
@@ -240,11 +317,11 @@ const board = Chessboard.fromTemplate("board", "puzzle", { piecesPath: "/pieces"
 git clone https://github.com/alepot55/Chessboard.js
 cd Chessboard.js
 npm ci
-npm test
-npm run build
+npx playwright install chromium
+npm run check
 ```
 
-The tests run in jsdom. The build writes the four scripts and the stylesheet in `dist`.
+`check` runs the lint, the tests, the build, the types and the tests in a browser. `npm test` alone needs no browser. The build writes `dist`. The comparison above is in `bench`: `npm install && npm start` there.
 
 </details>
 

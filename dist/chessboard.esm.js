@@ -728,6 +728,11 @@ class ValidationService {
         if (this._patterns.color.test(color)) {
             return true;
         }
+
+        // The browser knows them all, var() included
+        if (typeof CSS !== 'undefined' && CSS.supports?.('color', color)) {
+            return true;
+        }
         
         // Check for named colors (basic set)
         const namedColors = ['white', 'black', 'red', 'green', 'blue', 'yellow', 'cyan', 'magenta'];
@@ -915,7 +920,7 @@ class ValidationService {
         }
         
         // Validate callbacks
-        const callbacks = ['onMove', 'onMoveEnd', 'onChange', 'onDragStart', 'onDragMove', 'onDrop', 'onSnapbackEnd'];
+        const callbacks = ['onMove', 'onMoveEnd', 'onChange', 'onDragStart', 'onDragMove', 'onDrop', 'onSnapbackEnd', 'onPremove', 'onShapes'];
         for (const callback of callbacks) {
             if (config[callback] && !this.isValidCallback(config[callback])) {
                 errors.push(`Invalid ${callback} callback`);
@@ -923,7 +928,7 @@ class ValidationService {
         }
         
         // Validate colors
-        const colorFields = ['whiteSquare', 'blackSquare', 'highlight', 'hintColor'];
+        const colorFields = ['whiteSquare', 'blackSquare', 'highlight', 'hintColor', 'checkedSquare', 'premoveSquare'];
         for (const field of colorFields) {
             if (config[field] && !this.isValidCSSColor(config[field])) {
                 errors.push(`Invalid ${field} color: ${config[field]}`);
@@ -1064,11 +1069,6 @@ const TRANSITION_FUNCTIONS = Object.freeze({
 });
 
 /**
- * Default configuration values
- * @constant
- * @type {Object}
- */
-/**
  * Flip mode options
  * @constant
  * @type {Object}
@@ -1140,6 +1140,11 @@ const DRAG_STYLES = Object.freeze({
     elastic: 'elastic'     // Slight elastic lag behind cursor
 });
 
+/**
+ * Default configuration values
+ * @constant
+ * @type {Object}
+ */
 const DEFAULT_CONFIG$1 = Object.freeze({
     id: 'board',
     position: 'start',
@@ -1152,7 +1157,13 @@ const DEFAULT_CONFIG$1 = Object.freeze({
     clickable: true,
     movableColors: 'both',
     moveHighlight: true,
+    checkHighlight: false,
     overHighlight: true,
+    coordinates: false,
+    keyboard: 'auto',
+    labels: {},
+    drawable: false,
+    premove: false,
 
     // Movement configuration
     moveStyle: 'slide',          // 'slide', 'arc', 'hop', 'teleport', 'fade'
@@ -1203,6 +1214,8 @@ const DEFAULT_CONFIG$1 = Object.freeze({
     onDragMove: () => true,
     onDrop: () => true,
     onSnapbackEnd: () => true,
+    onPremove: () => true,
+    onShapes: () => true,
     whiteSquare: '#f0d9b5',
     blackSquare: '#b58863',
     highlight: 'yellow',
@@ -1212,7 +1225,9 @@ const DEFAULT_CONFIG$1 = Object.freeze({
     movedSquareBlack: '#e9e981',
     choiceSquare: 'white',
     coverSquare: 'black',
-    hintColor: '#ababaa'
+    hintColor: '#ababaa',
+    checkedSquare: '#e0442f',
+    premoveSquare: '#7f9fbf'
 });
 
 /** Options that a method of the board can change while it is up */
@@ -1247,8 +1262,7 @@ class ChessboardConfig {
         // Process and validate configuration
         this._processConfiguration(config);
 
-        // Set CSS properties
-        this._setCSSProperties(config);
+        this._collectColors(config);
 
         // Configure mode-specific settings
         this._configureModeSettings();
@@ -1290,15 +1304,19 @@ class ChessboardConfig {
      */
     _processConfiguration(config) {
         // Basic properties
-        this.id_div = config.id;
+        const element = config.id?.nodeType === 1 ? config.id : null;
+        this.container = element;
+        this.id_div = element ? element.id : config.id || config.id_div;
         this.position = config.position;
-        this.orientation = config.orientation;
+        this.orientation = this._side(config.orientation);
         this.mode = config.mode;
         this.flipMode = this._validateFlipMode(config.flipMode);
         this.dropOffBoard = config.dropOffBoard;
         this.size = config.size;
-        this.movableColors = config.movableColors;
+        this.movableColors = this._side(config.movableColors);
         this.piecesPath = config.piecesPath;
+
+        this.labels = config.labels || {};
 
         // Event handlers
         this.onMove = this._validateCallback(config.onMove);
@@ -1308,6 +1326,8 @@ class ChessboardConfig {
         this.onDragMove = this._validateCallback(config.onDragMove);
         this.onDrop = this._validateCallback(config.onDrop);
         this.onSnapbackEnd = this._validateCallback(config.onSnapbackEnd);
+        this.onPremove = this._validateCallback(config.onPremove);
+        this.onShapes = this._validateCallback(config.onShapes);
 
         // Animation properties (legacy)
         this.moveAnimation = this._setTransitionFunction(config.moveAnimation);
@@ -1336,6 +1356,11 @@ class ChessboardConfig {
         this.draggable = this._setBoolean(config.draggable);
         this.moveHighlight = this._setBoolean(config.moveHighlight);
         this.overHighlight = this._setBoolean(config.overHighlight);
+        this.checkHighlight = this._setBoolean(config.checkHighlight);
+        this.coordinates = this._setBoolean(config.coordinates);
+        this.drawable = this._setBoolean(config.drawable);
+        this.premove = this._setBoolean(config.premove);
+        this.keyboard = config.keyboard === 'auto' ? 'auto' : this._setBoolean(config.keyboard);
 
         // Timing properties
         this.moveTime = this._setTime(config.moveTime);
@@ -1349,13 +1374,14 @@ class ChessboardConfig {
     }
 
     /**
-     * Sets CSS custom properties
+     * The colours, under the names the stylesheet calls them by
      * @private
      * @param {Object} config - Configuration object
      */
-    _setCSSProperties(config) {
-        const cssProperties = {
-            pieceRatio: config.ratio,
+    _collectColors(config) {
+        this.ratio = config.ratio;
+        this.colors = {
+            pieceRatio: String(config.ratio),
             whiteSquare: config.whiteSquare,
             blackSquare: config.blackSquare,
             highlightSquare: config.highlight,
@@ -1365,12 +1391,26 @@ class ChessboardConfig {
             movedSquareBlack: config.movedSquareBlack,
             choiceSquare: config.choiceSquare,
             coverSquare: config.coverSquare,
-            hintColor: config.hintColor
+            hintColor: config.hintColor,
+            checkedSquare: config.checkedSquare,
+            premoveSquare: config.premoveSquare
         };
+    }
 
-        Object.entries(cssProperties).forEach(([property, value]) => {
-            this._setCSSProperty(property, value);
+    /** Gives the colours to the whole page. Each board has its own besides */
+    setRootProperties() {
+        if (typeof document === 'undefined') return;
+        Object.entries(this.colors).forEach(([name, value]) => {
+            document.documentElement.style.setProperty(`--${name}`, value);
         });
+    }
+
+    /**
+     * "white" and "black" are the long names of "w" and "b"
+     * @private
+     */
+    _side(side) {
+        return { white: 'w', black: 'b' }[side] || side;
     }
 
     /**
@@ -1539,22 +1579,6 @@ class ChessboardConfig {
     }
 
     /**
-     * Sets a CSS custom property
-     * @private
-     * @param {string} property - Property name
-     * @param {string} value - Property value
-     */
-    _setCSSProperty(property, value) {
-        try {
-            if (typeof document !== 'undefined' && document.documentElement) {
-                document.documentElement.style.setProperty(`--${property}`, value);
-            }
-        } catch (error) {
-            console.warn(`Failed to set CSS property ${property}:`, error.message);
-        }
-    }
-
-    /**
      * Sets orientation with validation
      * @param {string} orientation - Orientation value
      * @returns {ChessboardConfig} This instance for chaining
@@ -1652,6 +1676,12 @@ class ChessboardConfig {
             movableColors: this.movableColors,
             moveHighlight: this.moveHighlight,
             overHighlight: this.overHighlight,
+            checkHighlight: this.checkHighlight,
+            coordinates: this.coordinates,
+            keyboard: this.keyboard,
+            labels: this.labels,
+            drawable: this.drawable,
+            premove: this.premove,
             // Movement configuration
             moveStyle: this.moveStyle,
             moveEasing: this.moveEasing,
@@ -1699,7 +1729,7 @@ class ChessboardConfig {
         for (const key of CHANGED_BY_METHODS) current[key] = this[key];
 
         // All or nothing: an invalid value throws here and leaves this configuration as it was
-        const next = new ChessboardConfig({ ...this._settings, ...current, ...updates, id: this.id_div });
+        const next = new ChessboardConfig({ ...this._settings, ...current, ...updates, id: this.container || this.id_div });
         this._validationService.destroy();
         Object.assign(this, next);
 
@@ -1717,1000 +1747,224 @@ class ChessboardConfig {
     }
 }
 
+const TYPES = 'prnbqk';
+const COLORS$1 = 'wb';
+
+/** A piece on the board: its colour, its type and its image */
 class Piece {
     constructor(color, type, src, opacity = 1) {
         this.color = color;
         this.type = type;
+        this.check();
         this.id = this.getId();
         this.src = src;
         this.element = this.createElement(src, opacity);
-        this.check();
     }
 
-    getId() { return this.type + this.color }
+    getId() { return this.type + this.color; }
 
-    createElement(src, opacity = 1) {
-        let element = document.createElement("img");
-        element.classList.add("piece");
+    getColor() { return this.color; }
+
+    getType() { return this.type; }
+
+    createElement(src = this.src, opacity = 1) {
+        const element = document.createElement('img');
+        element.className = 'piece';
         element.id = this.id;
-        element.src = src || this.src;
-        element.style.opacity = opacity;
-
-        // Ensure the image loads properly
-        element.onerror = () => {
-            console.warn('Failed to load piece image:', element.src);
-        };
-
+        // The square says which piece it holds. An image with no alt is read by the name of its file
+        element.alt = '';
+        element.draggable = false;
+        element.src = src;
+        if (opacity !== 1) element.style.opacity = opacity;
+        element.onerror = () => console.warn('Failed to load piece image:', element.src);
         return element;
     }
 
-    visible() { if (this.element) { this.element.style.opacity = 1; } }
+    visible() { if (this.element) this.element.style.opacity = ''; }
 
-    invisible() { if (this.element) { this.element.style.opacity = 0; } }
+    invisible() { if (this.element) this.element.style.opacity = 0; }
 
     /**
-     * Updates the piece image source
-     * @param {string} newSrc - New image source
+     * Changes the picture
+     * @param {string} newSrc - Address of the new image
      */
     updateSrc(newSrc) {
         this.src = newSrc;
-        if (this.element) {
-            this.element.src = newSrc;
-        }
+        if (this.element) this.element.src = newSrc;
     }
 
-    /**
-     * Transforms the piece to a new type with smooth animation
-     * @param {string} newType - New piece type
-     * @param {string} newSrc - New image source
-     * @param {number} [duration=200] - Animation duration in milliseconds
-     * @param {Function} [callback] - Callback when transformation is complete
-     */
-    transformTo(newType, newSrc, duration = 200, callback = null) {
-        if (!this.element) { if (callback) callback(); return; }
-        const element = this.element;
-        element.src;
-
-        // Add transformation class to disable all transitions temporarily
-        element.classList.add('transforming');
-
-        // Create a smooth scale animation for the transformation
-        const scaleDown = [
-            { transform: 'scale(1)', opacity: '1' },
-            { transform: 'scale(0.8)', opacity: '0.7' }
-        ];
-
-        const scaleUp = [
-            { transform: 'scale(0.8)', opacity: '0.7' },
-            { transform: 'scale(1)', opacity: '1' }
-        ];
-
-        const halfDuration = duration / 2;
-
-        // First animation: scale down
-        if (element.animate) {
-            const scaleDownAnimation = element.animate(scaleDown, {
-                duration: halfDuration,
-                easing: 'ease-in',
-                fill: 'forwards'
-            });
-
-            scaleDownAnimation.onfinish = () => {
-                if (!this.element) { if (callback) callback(); return; }
-                // Change the piece type and source at the smallest scale
-                this.type = newType;
-                this.id = this.getId();
-                this.src = newSrc;
-                element.src = newSrc;
-                element.id = this.id;
-
-                // Second animation: scale back up
-                const scaleUpAnimation = element.animate(scaleUp, {
-                    duration: halfDuration,
-                    easing: 'ease-out',
-                    fill: 'forwards'
-                });
-
-                scaleUpAnimation.onfinish = () => {
-                    if (!this.element) { if (callback) callback(); return; }
-                    // Reset transform and remove transformation class
-                    element.style.transform = '';
-                    element.style.opacity = '';
-                    element.classList.remove('transforming');
-
-                    // Add a subtle bounce effect
-                    element.classList.add('transform-complete');
-
-                    // Remove bounce class after animation
-                    setTimeout(() => {
-                        if (!this.element) return;
-                        element.classList.remove('transform-complete');
-                    }, 400);
-
-                    if (callback) callback();
-                };
-            };
-        } else {
-            // Fallback for browsers without Web Animations API
-            element.style.transition = `transform ${halfDuration}ms ease-in, opacity ${halfDuration}ms ease-in`;
-            element.style.transform = 'scale(0.8)';
-            element.style.opacity = '0.7';
-
-            setTimeout(() => {
-                if (!this.element) { if (callback) callback(); return; }
-                // Change the piece
-                this.type = newType;
-                this.id = this.getId();
-                this.src = newSrc;
-                element.src = newSrc;
-                element.id = this.id;
-
-                // Scale back up
-                element.style.transition = `transform ${halfDuration}ms ease-out, opacity ${halfDuration}ms ease-out`;
-                element.style.transform = 'scale(1)';
-                element.style.opacity = '1';
-
-                setTimeout(() => {
-                    if (!this.element) { if (callback) callback(); return; }
-                    // Clean up
-                    element.style.transition = '';
-                    element.style.transform = '';
-                    element.style.opacity = '';
-                    element.classList.remove('transforming');
-
-                    // Add bounce effect
-                    element.classList.add('transform-complete');
-                    setTimeout(() => {
-                        if (!this.element) return;
-                        element.classList.remove('transform-complete');
-                    }, 400);
-
-                    if (callback) callback();
-                }, halfDuration);
-            }, halfDuration);
-        }
-    }
-
-    /**
-     * Animate piece appearance with configurable style
-     * @param {string} style - Appearance style: 'fade', 'pulse', 'pop', 'drop', 'instant'
-     * @param {number} duration - Animation duration in ms
-     * @param {Function} callback - Callback when complete
-     */
-    appearAnimate(style, duration, callback) {
-        if (!this.element) {
-            if (callback) callback();
-            return;
-        }
-
-        const element = this.element;
-        const cleanup = () => {
-            if (element) {
-                element.style.opacity = '1';
-                element.style.transform = '';
-            }
-            if (callback) callback();
-        };
-
-        const smoothDecel = 'cubic-bezier(0.33, 1, 0.68, 1)';
-        const springOvershoot = 'cubic-bezier(0.34, 1.56, 0.64, 1)';
-
-        switch (style) {
-            case 'instant':
-                element.style.opacity = '1';
-                cleanup();
-                break;
-
-            case 'fade':
-                if (element.animate) {
-                    element.style.opacity = '0';
-                    const anim = element.animate([
-                        { opacity: 0, transform: 'scale(0.95)' },
-                        { opacity: 1, transform: 'scale(1)' }
-                    ], { duration, easing: smoothDecel, fill: 'forwards' });
-                    anim.onfinish = () => {
-                        anim.cancel();
-                        cleanup();
-                    };
-                } else {
-                    element.style.opacity = '0';
-                    element.style.transform = 'scale(0.95)';
-                    setTimeout(cleanup, duration);
-                }
-                break;
-
-            case 'pulse':
-                if (element.animate) {
-                    element.style.opacity = '0';
-                    const anim = element.animate([
-                        { opacity: 0, transform: 'scale(0.6)', offset: 0 },
-                        { opacity: 1, transform: 'scale(1.12)', offset: 0.3 },
-                        { opacity: 1, transform: 'scale(0.92)', offset: 0.55 },
-                        { opacity: 1, transform: 'scale(1.06)', offset: 0.8 },
-                        { opacity: 1, transform: 'scale(1)', offset: 1 }
-                    ], { duration, easing: smoothDecel, fill: 'forwards' });
-                    anim.onfinish = () => {
-                        anim.cancel();
-                        cleanup();
-                    };
-                } else {
-                    element.style.opacity = '0';
-                    element.style.transform = 'scale(0.6)';
-                    setTimeout(cleanup, duration);
-                }
-                break;
-
-            case 'pop':
-                if (element.animate) {
-                    element.style.opacity = '0';
-                    const anim = element.animate([
-                        { opacity: 0, transform: 'scale(0)', offset: 0 },
-                        { opacity: 1, transform: 'scale(1.15)', offset: 0.6 },
-                        { opacity: 1, transform: 'scale(1)', offset: 1 }
-                    ], { duration, easing: springOvershoot, fill: 'forwards' });
-                    anim.onfinish = () => {
-                        anim.cancel();
-                        cleanup();
-                    };
-                } else {
-                    element.style.opacity = '0';
-                    element.style.transform = 'scale(0)';
-                    setTimeout(cleanup, duration);
-                }
-                break;
-
-            case 'drop':
-                if (element.animate) {
-                    element.style.opacity = '0';
-                    const anim = element.animate([
-                        { opacity: 0, transform: 'translateY(-15px) scale(0.95)', offset: 0 },
-                        { opacity: 1, transform: 'translateY(3px) scale(1.02)', offset: 0.5 },
-                        { opacity: 1, transform: 'translateY(-1px) scale(1)', offset: 0.75 },
-                        { opacity: 1, transform: 'translateY(0) scale(1)', offset: 1 }
-                    ], { duration, easing: smoothDecel, fill: 'forwards' });
-                    anim.onfinish = () => {
-                        anim.cancel();
-                        cleanup();
-                    };
-                } else {
-                    element.style.opacity = '0';
-                    element.style.transform = 'translateY(-15px) scale(0.95)';
-                    setTimeout(cleanup, duration);
-                }
-                break;
-
-            default:
-                this.appearAnimate('fade', duration, callback);
-                return;
-        }
-    }
-
-    /** @deprecated Use appearAnimate() instead */
-    fadeIn(duration, speed, transition_f, callback) {
-        let start = performance.now();
-        let opacity = 0;
-        let piece = this;
-        let fade = function () {
-            if (!piece.element) { if (callback) callback(); return; }
-            let elapsed = performance.now() - start;
-            opacity = transition_f(elapsed, duration, speed);
-            piece.element.style.opacity = opacity;
-            if (elapsed < duration) {
-                requestAnimationFrame(fade);
-            } else {
-                if (!piece.element) { if (callback) callback(); return; }
-                piece.element.style.opacity = 1;
-                if (callback) callback();
-            }
-        };
-        fade();
-    }
-
-    fadeOut(duration, speed, transition_f, callback) {
-        let start = performance.now();
-        let opacity = 1;
-        let piece = this;
-        let fade = function () {
-            if (!piece.element) { if (callback) callback(); return; }
-            let elapsed = performance.now() - start;
-            opacity = 1 - transition_f(elapsed, duration, speed);
-            piece.element.style.opacity = opacity;
-            if (elapsed < duration) {
-                requestAnimationFrame(fade);
-            } else {
-                if (!piece.element) { if (callback) callback(); return; }
-                piece.element.style.opacity = 0;
-                // Remove element from DOM after fade completes
-                if (piece.element.parentNode) {
-                    piece.element.parentNode.removeChild(piece.element);
-                }
-                if (callback) callback();
-            }
-        };
-        fade();
-    }
-
-    /**
-     * Animate piece capture with configurable style
-     * Uses fluid easing for smooth, connected animations
-     * @param {string} style - Capture style: 'fade', 'shrink', 'instant', 'explode'
-     * @param {number} duration - Animation duration in ms
-     * @param {Function} callback - Callback when complete
-     */
-    captureAnimate(style, duration, callback) {
-        if (!this.element) {
-            if (callback) callback();
-            return;
-        }
-
-        const element = this.element;
-        const cleanup = () => {
-            if (element && element.parentNode) {
-                element.parentNode.removeChild(element);
-            }
-            if (callback) callback();
-        };
-
-        // Fluid easing functions
-        const smoothDecel = 'cubic-bezier(0.33, 1, 0.68, 1)';
-        const smoothAccel = 'cubic-bezier(0.32, 0, 0.67, 0)';
-
-        switch (style) {
-            case 'instant':
-                cleanup();
-                break;
-
-            case 'fade':
-                if (element.animate) {
-                    // Smooth fade with subtle scale down
-                    const anim = element.animate([
-                        { opacity: 1, transform: 'scale(1)' },
-                        { opacity: 0, transform: 'scale(0.9)' }
-                    ], { duration, easing: smoothDecel, fill: 'forwards' });
-                    anim.onfinish = cleanup;
-                } else {
-                    element.style.transition = `opacity ${duration}ms ease-out, transform ${duration}ms ease-out`;
-                    element.style.opacity = '0';
-                    element.style.transform = 'scale(0.9)';
-                    setTimeout(cleanup, duration);
-                }
-                break;
-
-            case 'shrink':
-                if (element.animate) {
-                    // Smooth shrink with accelerating easing for "sucked in" feel
-                    const anim = element.animate([
-                        { transform: 'scale(1)', opacity: 1, offset: 0 },
-                        { transform: 'scale(0.7)', opacity: 0.6, offset: 0.6 },
-                        { transform: 'scale(0)', opacity: 0, offset: 1 }
-                    ], { duration, easing: smoothAccel, fill: 'forwards' });
-                    anim.onfinish = cleanup;
-                } else {
-                    element.style.transition = `transform ${duration}ms ease-in, opacity ${duration}ms ease-in`;
-                    element.style.transform = 'scale(0)';
-                    element.style.opacity = '0';
-                    setTimeout(cleanup, duration);
-                }
-                break;
-
-            case 'explode':
-                if (element.animate) {
-                    // Subtle expand with smooth deceleration - less dramatic
-                    const anim = element.animate([
-                        { transform: 'scale(1)', opacity: 1, offset: 0 },
-                        { transform: 'scale(1.15)', opacity: 0.5, offset: 0.5 },
-                        { transform: 'scale(1.25)', opacity: 0, offset: 1 }
-                    ], { duration, easing: smoothDecel, fill: 'forwards' });
-                    anim.onfinish = cleanup;
-                } else {
-                    element.style.transition = `transform ${duration}ms ease-out, opacity ${duration}ms ease-out`;
-                    element.style.transform = 'scale(1.25)';
-                    element.style.opacity = '0';
-                    setTimeout(cleanup, duration);
-                }
-                break;
-
-            default:
-                // Default to fade
-                this.captureAnimate('fade', duration, callback);
-                return;
-        }
-    }
-
-    setDrag(f) {
-        if (!this.element) { return; }
-        
-        // Remove any existing drag handlers first
-        if (this._dragHandler) {
-            this.element.removeEventListener('mousedown', this._dragHandler);
-        }
-        
-        this.element.ondragstart = (e) => { e.preventDefault(); };
-        
-        // Use the drag function directly without timeout
-        this._dragHandler = f;
-        this.element.addEventListener('mousedown', this._dragHandler);
-    }
-
+    /** Takes the image off the page */
     destroy() {
-        
-        // Remove all event listeners
-        if (this.element) {
-            if (this._dragHandler) {
-                this.element.removeEventListener('mousedown', this._dragHandler);
-                this._dragHandler = null;
-            }
-            
-            this.element.onmousedown = null;
-            this.element.ondragstart = null;
-
-            // Remove from DOM
-            if (this.element.parentNode) {
-                this.element.parentNode.removeChild(this.element);
-            }
-
-            // Clear references
-            this.element = null;
-        }
-    }
-
-    /**
-     * Translate piece to target position with configurable movement style
-     * Uses Chessground-style cubic easing for fluid, natural movement
-     * @param {HTMLElement} to - Target element
-     * @param {number} duration - Animation duration in ms
-     * @param {Function} transition_f - Transition function (unused, for compatibility)
-     * @param {number} speed - Speed factor (unused, for compatibility)
-     * @param {Function} callback - Callback when complete
-     * @param {Object} options - Movement options
-     * @param {string} options.style - Movement style: 'slide', 'arc', 'hop', 'teleport', 'fade'
-     * @param {string} options.easing - CSS easing function
-     * @param {number} options.arcHeight - Arc height ratio (for arc/hop styles)
-     * @param {string} options.landingEffect - Landing effect: 'none', 'bounce', 'pulse', 'settle'
-     * @param {number} options.landingDuration - Landing effect duration in ms
-     */
-    translate(to, duration, transition_f, speed, callback = null, options = {}) {
-        if (!this.element) {
-            if (callback) callback();
-            return;
-        }
-
-        const style = options.style || 'slide';
-        const arcHeight = options.arcHeight || 0.3;
-        const landingEffect = options.landingEffect || 'none';
-        const landingDuration = options.landingDuration || 150;
-
-        // Map easing names to Chessground-style fluid cubic-bezier curves
-        // Default: smooth deceleration like Lichess/Chessground
-        const easingMap = {
-            'ease': 'cubic-bezier(0.33, 1, 0.68, 1)',           // Chessground default - smooth decel
-            'linear': 'linear',
-            'ease-in': 'cubic-bezier(0.32, 0, 0.67, 0)',       // Smooth acceleration
-            'ease-out': 'cubic-bezier(0.33, 1, 0.68, 1)',      // Smooth deceleration (same as default)
-            'ease-in-out': 'cubic-bezier(0.65, 0, 0.35, 1)'    // Smooth both ways
-        };
-        const easing = easingMap[options.easing] || easingMap['ease'];
-
-        // Handle teleport (instant)
-        if (style === 'teleport' || duration === 0) {
-            if (callback) callback();
-            return;
-        }
-
-        // Handle fade style
-        if (style === 'fade') {
-            this._translateFade(to, duration, easing, landingEffect, landingDuration, callback);
-            return;
-        }
-
-        // Calculate movement vectors
-        const sourceRect = this.element.getBoundingClientRect();
-        const targetRect = to.getBoundingClientRect();
-        const dx = (targetRect.left + targetRect.width / 2) - (sourceRect.left + sourceRect.width / 2);
-        const dy = (targetRect.top + targetRect.height / 2) - (sourceRect.top + sourceRect.height / 2);
-        const distance = Math.sqrt(dx * dx + dy * dy);
-
-        // Build keyframes based on style
-        let keyframes;
-        let animationEasing = easing;
-
-        switch (style) {
-            case 'arc':
-                keyframes = this._buildArcKeyframes(dx, dy, distance, arcHeight);
-                // Arc uses linear easing because the curve is in the keyframes
-                animationEasing = 'linear';
-                break;
-            case 'hop':
-                keyframes = this._buildHopKeyframes(dx, dy, distance, arcHeight);
-                // Hop uses ease-out for natural landing feel
-                animationEasing = 'cubic-bezier(0.33, 1, 0.68, 1)';
-                break;
-            case 'slide':
-            default:
-                keyframes = [
-                    { transform: 'translate(0, 0)' },
-                    { transform: `translate(${dx}px, ${dy}px)` }
-                ];
-        }
-
-        // Animate
-        if (this.element.animate) {
-            const animation = this.element.animate(keyframes, {
-                duration: duration,
-                easing: animationEasing,
-                fill: 'forwards'
-            });
-
-            animation.onfinish = () => {
-                if (!this.element) {
-                    if (callback) callback();
-                    return;
-                }
-
-                // Cancel animation and move piece in DOM first
-                animation.cancel();
-                if (this.element) this.element.style = '';
-
-                // Callback moves piece to new square in DOM
-                if (callback) callback();
-
-                // Apply landing effect AFTER piece is in new position
-                if (landingEffect !== 'none') {
-                    // Small delay to ensure DOM is updated
-                    requestAnimationFrame(() => {
-                        this._applyLandingEffect(landingEffect, landingDuration);
-                    });
-                }
-            };
-        } else {
-            // Fallback for browsers without Web Animations API
-            this.element.style.transition = `transform ${duration}ms ${animationEasing}`;
-            this.element.style.transform = `translate(${dx}px, ${dy}px)`;
-            setTimeout(() => {
-                if (!this.element) {
-                    if (callback) callback();
-                    return;
-                }
-                if (this.element) this.element.style = '';
-                if (callback) callback();
-
-                // Apply landing effect after DOM update
-                if (landingEffect !== 'none') {
-                    requestAnimationFrame(() => {
-                        this._applyLandingEffect(landingEffect, landingDuration);
-                    });
-                }
-            }, duration);
-        }
-    }
-
-    /**
-     * Build arc-shaped keyframes (smooth parabolic curve)
-     * Uses many keyframes for fluid motion without relying on easing
-     * @private
-     */
-    _buildArcKeyframes(dx, dy, distance, arcHeight) {
-        const lift = distance * arcHeight;
-        const steps = 10;
-        const keyframes = [];
-
-        for (let i = 0; i <= steps; i++) {
-            const t = i / steps;
-            // Smooth easing for horizontal movement (Chessground-style cubic)
-            const easedT = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
-            // Parabolic arc for vertical lift: peaks at t=0.5
-            const arcT = 4 * t * (1 - t); // Parabola: 0 at t=0, 1 at t=0.5, 0 at t=1
-
-            const x = dx * easedT;
-            const y = dy * easedT - lift * arcT;
-
-            keyframes.push({
-                transform: `translate(${x}px, ${y}px)`,
-                offset: t
-            });
-        }
-        return keyframes;
-    }
-
-    /**
-     * Build hop-shaped keyframes (knight-like jump with subtle scale)
-     * More aggressive vertical movement, subtle scale for emphasis
-     * @private
-     */
-    _buildHopKeyframes(dx, dy, distance, arcHeight) {
-        const lift = distance * arcHeight * 1.2;
-        const steps = 12;
-        const keyframes = [];
-
-        for (let i = 0; i <= steps; i++) {
-            const t = i / steps;
-            // Chessground-style cubic easing for smooth acceleration/deceleration
-            const easedT = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
-            // Sharp parabolic hop - peaks earlier for snappier feel
-            const hopT = Math.sin(t * Math.PI); // Sine for smooth hop curve
-            // Subtle scale: peaks at 1.03 at the top of the hop
-            const scale = 1 + 0.03 * hopT;
-
-            const x = dx * easedT;
-            const y = dy * easedT - lift * hopT;
-
-            keyframes.push({
-                transform: `translate(${x}px, ${y}px) scale(${scale})`,
-                offset: t
-            });
-        }
-        return keyframes;
-    }
-
-    /**
-     * Translate using fade effect (smooth crossfade with scale)
-     * @private
-     */
-    _translateFade(to, duration, easing, landingEffect, landingDuration, callback) {
-        const halfDuration = duration / 2;
-        // Use smooth deceleration for fade
-        const fadeEasing = 'cubic-bezier(0.33, 1, 0.68, 1)';
-
-        // Fade out with subtle scale down
-        if (this.element.animate) {
-            const fadeOut = this.element.animate([
-                { opacity: 1, transform: 'scale(1)' },
-                { opacity: 0, transform: 'scale(0.95)' }
-            ], { duration: halfDuration, easing: fadeEasing, fill: 'forwards' });
-
-            fadeOut.onfinish = () => {
-                if (!this.element) {
-                    if (callback) callback();
-                    return;
-                }
-                // Move instantly (hidden)
-                fadeOut.cancel();
-                this.element.style.opacity = '0';
-                this.element.style.transform = 'scale(0.95)';
-
-                // Let parent move the piece in DOM, then fade in
-                if (callback) callback();
-
-                // Fade in at new position with subtle scale up
-                requestAnimationFrame(() => {
-                    if (!this.element) return;
-                    const fadeIn = this.element.animate([
-                        { opacity: 0, transform: 'scale(0.95)' },
-                        { opacity: 1, transform: 'scale(1)' }
-                    ], { duration: halfDuration, easing: fadeEasing, fill: 'forwards' });
-
-                    fadeIn.onfinish = () => {
-                        if (this.element) {
-                            fadeIn.cancel();
-                            this.element.style.opacity = '';
-                            this.element.style.transform = '';
-                            this._applyLandingEffect(landingEffect, landingDuration);
-                        }
-                    };
-                });
-            };
-        } else {
-            // Fallback
-            this.element.style.transition = `opacity ${halfDuration}ms ease, transform ${halfDuration}ms ease`;
-            this.element.style.opacity = '0';
-            this.element.style.transform = 'scale(0.95)';
-            setTimeout(() => {
-                if (callback) callback();
-                if (this.element) {
-                    this.element.style.opacity = '1';
-                    this.element.style.transform = 'scale(1)';
-                    setTimeout(() => {
-                        if (this.element) this.element.style = '';
-                    }, halfDuration);
-                }
-            }, halfDuration);
-        }
-    }
-
-    /**
-     * Apply landing effect after movement completes
-     * Uses spring-like overshoot easing for natural, connected feel
-     * @private
-     */
-    _applyLandingEffect(effect, duration, callback) {
-        if (!this.element || effect === 'none') {
-            if (callback) callback();
-            return;
-        }
-
-        let keyframes;
-        // Overshoot easing for spring-like natural feel
-        let effectEasing = 'cubic-bezier(0.34, 1.56, 0.64, 1)';
-
-        switch (effect) {
-            case 'bounce':
-                // Subtle bounce using spring easing - single smooth bounce
-                keyframes = [
-                    { transform: 'translateY(0)', offset: 0 },
-                    { transform: 'translateY(-5px)', offset: 0.4 },
-                    { transform: 'translateY(0)', offset: 1 }
-                ];
-                // Use ease-out for natural deceleration
-                effectEasing = 'cubic-bezier(0.33, 1, 0.68, 1)';
-                break;
-            case 'pulse':
-                // Subtle scale pulse - less aggressive, more refined
-                keyframes = [
-                    { transform: 'scale(1)', offset: 0 },
-                    { transform: 'scale(1.08)', offset: 0.5 },
-                    { transform: 'scale(1)', offset: 1 }
-                ];
-                break;
-            case 'settle':
-                // Minimal settle - piece "clicks" into place
-                keyframes = [
-                    { transform: 'scale(1.02)', offset: 0 },
-                    { transform: 'scale(1)', offset: 1 }
-                ];
-                effectEasing = 'cubic-bezier(0.33, 1, 0.68, 1)';
-                break;
-            default:
-                if (callback) callback();
-                return;
-        }
-
-        if (this.element.animate) {
-            const animation = this.element.animate(keyframes, {
-                duration: duration,
-                easing: effectEasing,
-                fill: 'forwards'
-            });
-            animation.onfinish = () => {
-                if (this.element) animation.cancel();
-                if (callback) callback();
-            };
-        } else {
-            if (callback) callback();
-        }
+        if (!this.element) return;
+        this.element.onerror = null;
+        this.element.remove();
+        this.element = null;
     }
 
     check() {
-        if (['p', 'r', 'n', 'b', 'q', 'k'].indexOf(this.type) === -1) {
-            throw new Error("Invalid piece type");
-        }
-
-        if (['w', 'b'].indexOf(this.color) === -1) {
-            throw new Error("Invalid piece color");
-        }
+        if (!this.type || !TYPES.includes(this.type)) throw new Error('Invalid piece type');
+        if (!this.color || !COLORS$1.includes(this.color)) throw new Error('Invalid piece color');
     }
 }
 
-class Square {
+const FILES$1 = 'abcdefgh';
 
+/** One of the 64 squares: its element, its piece and its marks */
+class Square {
     constructor(row, col) {
         this.row = row;
         this.col = col;
         this.id = this.getId();
-        this.element = this.createElement();
         this.piece = null;
+        this._hint = null;
+        this._cover = null;
+        this._choice = null;
+        this.element = this.createElement();
     }
 
-    getPiece() {
-        return this.piece;
-    }
+    getId() { return FILES$1[this.col - 1] + this.row; }
 
-    opposite() {
-        this.row = 9 - this.row;
-        this.col = 9 - this.col;
-        this.id = this.getId();
-        this.element = this.resetElement();
-    }
-
-    isWhite() {
-        return (this.row + this.col) % 2 !== 0; // a1, 1 + 1, is dark
-    }
-
-    getId() {
-        let letters = 'abcdefgh';
-        let letter = letters[this.col - 1];
-        return letter + this.row;
-    }
-
-    resetElement() {
-        this.element.id = this.id;
-        this.element.className = '';
-        this.element.classList.add('square');
-        this.element.classList.add(this.isWhite() ? 'whiteSquare' : 'blackSquare');
-    }
+    isWhite() { return (this.row + this.col) % 2 !== 0; } // a1, 1 + 1, is dark
 
     createElement() {
-        let element = document.createElement('div');
+        const element = document.createElement('div');
         element.id = this.id;
-        element.classList.add('square');
-        element.classList.add(this.isWhite() ? 'whiteSquare' : 'blackSquare');
+        element.className = `square ${this.isWhite() ? 'whiteSquare' : 'blackSquare'}`;
+        element.dataset.square = this.id;
+        // The coordinates are drawn from these, on the two edges of each side
+        if (this.row === 1 || this.row === 8) element.dataset.file = FILES$1[this.col - 1];
+        if (this.col === 1 || this.col === 8) element.dataset.rank = this.row;
         return element;
     }
 
-    getElement() {
-        return this.element;
+    getElement() { return this.element; }
+
+    getBoundingClientRect() { return this.element.getBoundingClientRect(); }
+
+    addEventListener(event, callback) { this.element.addEventListener(event, callback); }
+
+    // --- The piece ---
+
+    getPiece() { return this.piece; }
+
+    hasPiece() { return this.piece !== null; }
+
+    getColor() { return this.piece ? this.piece.getColor() : null; }
+
+    /**
+     * Puts a piece here, in place of the one there was
+     * @param {Piece} piece
+     */
+    putPiece(piece) {
+        if (this.piece && this.piece !== piece) this.removePiece();
+        this.piece = piece;
+        if (piece?.element) this.element.appendChild(piece.element);
     }
 
-    getBoundingClientRect() {
-        return this.element.getBoundingClientRect();
-    }
+    replacePiece(piece) { this.putPiece(piece); }
 
+    /**
+     * Lets go of the piece
+     * @param {boolean} [preserve=false] - Keep its image: it is going somewhere else
+     */
     removePiece(preserve = false) {
-        if (!this.piece) {
-            return null;
-        }
-        // Only destroy the piece if not preserving (i.e., not moving)
-        if (!preserve && typeof this.piece.destroy === 'function') {
-            this.piece.destroy();
-        }
+        if (!preserve) this.piece?.destroy();
         this.piece = null;
         return null;
     }
 
-    /**
-     * Forcefully removes all pieces from this square
-     */
+    /** Takes away the piece and any image left behind */
     forceRemoveAllPieces() {
-        // Best practice: destroy the piece object if present
-        if (this.piece && typeof this.piece.destroy === 'function') {
-            this.piece.destroy();
-            this.piece = null;
-        }
-        // Remove any orphaned img.piece elements from the DOM
-        const pieceElements = this.element.querySelectorAll('img.piece');
-        pieceElements.forEach(element => {
-            if (element.parentNode === this.element) {
-                this.element.removeChild(element);
-            }
-        });
+        this.removePiece();
+        this.element.querySelectorAll('img.piece').forEach((image) => image.parentNode === this.element && image.remove());
     }
 
-    /**
-     * Replaces the current piece with a new one efficiently
-     * @param {Piece} newPiece - The new piece to place
-     */
-    replacePiece(newPiece) {
-        // If there's an existing piece, remove it first
-        if (this.piece) {
-            this.removePiece();
-        }
+    // --- The marks ---
 
-        // Add the new piece
-        this.putPiece(newPiece);
-
-        // Ensure the piece is properly displayed
-        newPiece.element.style.opacity = '1';
-    }
-
-    addEventListener(event, callback) {
-        this.element.addEventListener(event, callback);
-    }
-
-    putPiece(piece) {
-        // If there's already a piece, destroy it to avoid orphaned DOM elements
-        if (this.piece) {
-            this.removePiece(false);
-        }
-        this.piece = piece;
-        if (piece && piece.element) {
-            this.element.appendChild(piece.element);
-        }
+    _put(className) {
+        const element = document.createElement('div');
+        element.className = className;
+        this.element.appendChild(element);
+        return element;
     }
 
     putHint(catchable) {
-        if (this.element.querySelector('.hint')) {
-            return;
-        }
-        let hint = document.createElement("div");
-        hint.classList.add('hint');
-        this.element.appendChild(hint);
-        if (catchable) {
-            hint.classList.add('catchable');
-        }
+        this._hint ??= this._put(catchable ? 'hint catchable' : 'hint');
     }
 
     removeHint() {
-        let hint = this.element.querySelector('.hint');
-        if (hint) {
-            this.element.removeChild(hint);
-        }
+        this._hint?.remove();
+        this._hint = null;
     }
 
-    select() {
-        this.element.classList.add(this.isWhite() ? 'selectedSquareWhite' : 'selectedSquareBlack');
-    }
+    hasHint() { return this._hint !== null; }
 
-    deselect() {
-        this.element.classList.remove('selectedSquareWhite');
-        this.element.classList.remove('selectedSquareBlack');
-    }
+    select() { this.element.classList.add(this.isWhite() ? 'selectedSquareWhite' : 'selectedSquareBlack'); }
 
-    moved() {
-        this.element.classList.add(this.isWhite() ? 'movedSquareWhite' : 'movedSquareBlack');
-    }
+    deselect() { this.element.classList.remove('selectedSquareWhite', 'selectedSquareBlack'); }
 
-    unmoved() {
-        this.element.classList.remove('movedSquareWhite');
-        this.element.classList.remove('movedSquareBlack');
-    }
+    moved() { this.element.classList.add(this.isWhite() ? 'movedSquareWhite' : 'movedSquareBlack'); }
 
-    highlight() {
-        this.element.classList.add('highlighted');
-    }
+    unmoved() { this.element.classList.remove('movedSquareWhite', 'movedSquareBlack'); }
 
-    dehighlight() {
-        this.element.classList.remove('highlighted');
-    }
+    premoved() { this.element.classList.add('premoved'); }
+
+    unpremoved() { this.element.classList.remove('premoved'); }
+
+    checked() { this.element.classList.add('checkedSquare'); }
+
+    unchecked() { this.element.classList.remove('checkedSquare'); }
+
+    highlight() { this.element.classList.add('highlighted'); }
+
+    dehighlight() { this.element.classList.remove('highlighted'); }
+
+    // --- Promotion ---
 
     putCover(callback) {
-        let cover = document.createElement("div");
-        cover.classList.add('square');
-        cover.classList.add('cover');
-        this.element.appendChild(cover);
-        cover.addEventListener('click', (e) => {
-            e.stopPropagation();
+        this.removeCover();
+        this._cover = this._put('square cover');
+        this._cover.addEventListener('click', (event) => {
+            event.stopPropagation();
             callback();
         });
     }
 
     removeCover() {
-        let cover = this.element.querySelector('.cover');
-        if (cover) {
-            this.element.removeChild(cover);
-        }
+        this._cover?.remove();
+        this._cover = null;
     }
 
     putPromotion(src, callback) {
-        let choice = document.createElement("div");
-        choice.classList.add('square');
-        choice.classList.add('choice');
-        this.element.appendChild(choice);
-        let img = document.createElement("img");
-        img.classList.add("piece");
-        img.classList.add("choicable");
-        img.src = src;
-        choice.appendChild(img);
-        choice.addEventListener('click', (e) => {
-            e.stopPropagation();
+        this.removePromotion();
+        this._choice = this._put('square choice');
+        const image = document.createElement('img');
+        image.className = 'piece choicable';
+        image.alt = '';
+        image.draggable = false;
+        image.src = src;
+        this._choice.appendChild(image);
+        this._choice.addEventListener('click', (event) => {
+            event.stopPropagation();
             callback();
         });
-
     }
 
-    hasPromotion() {
-        return this.element.querySelector('.choice') !== null;
-    }
+    hasPromotion() { return this._choice !== null; }
 
     removePromotion() {
-        let choice = this.element.querySelector('.choice');
-        if (choice) {
-            choice.removeChild(choice.firstChild);
-            this.element.removeChild(choice);
-        }
+        this._choice?.remove();
+        this._choice = null;
     }
 
     destroy() {
-        // Remove all piece DOM nodes and clear reference
-        this.forceRemoveAllPieces();
+        this.removePiece();
         this.element.remove();
-        this.piece = null;
-    }
-
-    hasPiece() {
-        return this.piece !== null;
-    }
-
-    getColor() {
-        return this.piece ? this.piece.getColor() : null;
     }
 
     check() {
-        if (this.row < 1 || this.row > 8) {
-            throw new Error("Invalid square: row is out of bounds");
-        }
-        if (this.col < 1 || this.col > 8) {
-            throw new Error("Invalid square: col is out of bounds");
-        }
-
+        if (this.row < 1 || this.row > 8) throw new Error('Invalid square: row is out of bounds');
+        if (this.col < 1 || this.col > 8) throw new Error('Invalid square: col is out of bounds');
     }
 }
 
@@ -2754,255 +2008,330 @@ let Move$1 = class Move {
 };
 
 /**
- * Service for managing animations and transitions
- * @module services/AnimationService
- * @since 2.0.0
+ * The board for who does not see it, and for who plays from the keyboard
+ * @module services/AccessibilityService
+ * @since 2.5.0
  */
 
-/**
- * Service responsible for coordinating animations and transitions
- * @class
- */
-class AnimationService {
+const FILES = 'abcdefgh';
+
+/** Every word the board says. The option `labels` replaces some or all of them */
+const LABELS = {
+    board: 'Chess board',
+    colors: { w: 'white', b: 'black' },
+    pieces: { p: 'pawn', n: 'knight', b: 'bishop', r: 'rook', q: 'queen', k: 'king' },
+    empty: 'empty',
+    selected: 'selected',
+    target: 'can move here',
+    promote: 'promote to',
+    cancel: 'cancel the promotion',
+    noTargets: 'No legal moves',
+    promotion: 'Choose what the pawn becomes with the up and down arrows',
+    illegal: 'Not a legal move',
+    undone: 'Move taken back',
+    check: 'check',
+    checkmate: 'checkmate',
+    draw: 'draw',
+    /** What a square says: "e4, white pawn" */
+    square({ square, piece, selected, target }) {
+        const holds = piece ? `${this.colors[piece[0]]} ${this.pieces[piece[1]]}` : this.empty;
+        return [square, holds, selected && this.selected, target && this.target].filter(Boolean).join(', ');
+    },
+    /** What is said when a piece is selected with a key */
+    targets(squares) { return squares.length ? squares.join(', ') : this.noTargets; },
+    /** What is said when a move is played. `move` is the one of chess.js */
+    move({ move, checkmate, check, draw }) {
+        const who = `${this.colors[move.color]} ${this.pieces[move.piece]}`;
+        let what = `${who} ${move.from} to ${move.to}`;
+        if (/^O-O-O/.test(move.san)) what = `${this.colors[move.color]} castles queenside`;
+        else if (/^O-O/.test(move.san)) what = `${this.colors[move.color]} castles kingside`;
+        else if (move.captured) what = `${who} ${move.from} takes ${this.pieces[move.captured]} on ${move.to}`;
+        if (move.promotion) what += `, becomes a ${this.pieces[move.promotion]}`;
+        const end = checkmate ? this.checkmate : draw ? this.draw : check ? this.check : null;
+        return end ? `${what}, ${end}` : what;
+    }
+};
+
+class AccessibilityService {
     /**
-     * Creates a new AnimationService instance
-     * @param {ChessboardConfig} config - Board configuration
+     * @param {ChessboardConfig} config
+     * @param {BoardService} boardService
      */
-    constructor(config) {
+    constructor(config, boardService) {
         this.config = config;
-        this.activeAnimations = new Map();
-        this.animationId = 0;
+        this.boardService = boardService;
+        this.at = null;
+        this._mode = null;
+        this._said = null;
+        this._typed = null;
+        this._given = {};
     }
 
-    /**
-     * Creates a timing function for animations
-     * @param {string} [type='ease'] - Animation type
-     * @returns {Function} Timing function
-     */
-    createTimingFunction(type = 'ease') {
-        return (elapsed, duration) => {
-            const x = elapsed / duration;
-
-            switch (type) {
-                case 'linear':
-                    return x;
-                case 'ease':
-                    return (x ** 2) * (3 - 2 * x);
-                case 'ease-in':
-                    return x ** 2;
-                case 'ease-out':
-                    return -1 * (x - 1) ** 2 + 1;
-                case 'ease-in-out':
-                    return (x < 0.5) ? 2 * x ** 2 : 4 * x - 2 * x ** 2 - 1;
-                default:
-                    return x;
-            }
+    get labels() {
+        const { labels } = this.config;
+        return {
+            ...LABELS,
+            ...labels,
+            colors: { ...LABELS.colors, ...labels.colors },
+            pieces: { ...LABELS.pieces, ...labels.pieces }
         };
     }
 
     /**
-     * Animates an element with given properties
-     * @param {HTMLElement} element - Element to animate
-     * @param {Object} properties - Properties to animate
-     * @param {number} duration - Animation duration in milliseconds
-     * @param {string} [easing='ease'] - Easing function
-     * @param {Function} [callback] - Callback when animation completes
-     * @returns {number} Animation ID
+     * - "grid": squares to move over and to press
+     * - "table": a position to read
+     * - "off": the page has given the element a role of its own, or hidden it, and speaks for it
+     * @private
      */
-    animate(element, properties, duration, easing = 'ease', callback) {
-        const animationId = ++this.animationId;
-        const timingFunction = this.createTimingFunction(easing);
-        const startTime = performance.now();
-        const startValues = {};
+    _chooseMode() {
+        const { element } = this.boardService;
+        const { keyboard, clickable, draggable } = this.config;
+        const own = this._mode === null && element.hasAttribute('role');
+        if (this._mode === 'off' || own || element.closest('[aria-hidden="true"], [inert]')) {
+            return keyboard === true ? 'grid' : 'off';
+        }
+        return keyboard === 'auto' ? (clickable || draggable ? 'grid' : 'table') : keyboard ? 'grid' : 'table';
+    }
 
-        // Store initial values
-        Object.keys(properties).forEach(prop => {
-            startValues[prop] = this._getInitialValue(element, prop);
-        });
+    /** Names the elements. To be called when the board is built, and when its options change */
+    build() {
+        const { element } = this.boardService;
+        const mode = this._chooseMode();
+        const changed = mode !== this._mode;
+        this._mode = mode;
+        if (mode === 'off') return;
 
-        const animate = (currentTime) => {
-            const elapsed = currentTime - startTime;
-            const progress = Math.min(elapsed / duration, 1);
-            const easedProgress = timingFunction(elapsed, duration);
-
-            // Apply animated values
-            Object.keys(properties).forEach(prop => {
-                const startValue = startValues[prop];
-                const endValue = properties[prop];
-                const currentValue = this._interpolateValue(startValue, endValue, easedProgress);
-                this._applyValue(element, prop, currentValue);
+        if (changed) {
+            const cell = mode === 'grid' ? 'gridcell' : 'cell';
+            this._give('role', mode);
+            element.querySelectorAll('.board-row').forEach((row) => row.setAttribute('role', 'row'));
+            this.boardService.list().forEach((square) => {
+                square.element.setAttribute('role', cell);
+                if (mode === 'grid') square.element.tabIndex = -1;
+                else square.element.removeAttribute('tabindex');
             });
+        }
+        if (!element.hasAttribute('aria-labelledby') && (this._given['aria-label'] || !element.hasAttribute('aria-label'))) {
+            this._give('aria-label', this.labels.board);
+        }
+        if (mode === 'grid') {
+            this.moveTo(this.at || this.boardService.getSquare(this.config.orientation === 'b' ? 'e7' : 'e2'));
+            this._openVoice();
+        }
+        this.refresh();
+    }
 
-            if (progress < 1 && this.activeAnimations.has(animationId)) {
-                requestAnimationFrame(animate);
+    _give(name, value) {
+        this._given[name] = true;
+        this.boardService.element.setAttribute(name, value);
+    }
+
+    /** A place for what has to be said aloud. It must be on the page before the words are */
+    _openVoice() {
+        if (this._said) return;
+        const { element } = this.boardService;
+        const root = element.getRootNode();
+        // Behind an open dialog the rest of the page is silent
+        const host = element.closest('dialog, [aria-modal="true"]') || (root === document ? document.body : root);
+        this._said = document.createElement('div');
+        this._said.className = 'board-voice';
+        this._said.setAttribute('role', 'status');
+        // It must be out of sight with no stylesheet too
+        this._said.style.cssText = 'position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap';
+        host.appendChild(this._said);
+    }
+
+    /** Writes on each square what is on it now */
+    refresh() {
+        if (!this._mode || this._mode === 'off') return;
+        const { labels } = this;
+        const picked = this.picked?.();
+        const promoting = this.promoting?.();
+        for (const square of this.boardService.list()) {
+            const { piece, element } = square;
+            const selected = square === picked;
+            let label;
+            if (promoting) {
+                const kind = promoting.choices[square.id];
+                label = kind ? `${labels.promote} ${labels.pieces[kind]}` : labels.cancel;
             } else {
-                this.activeAnimations.delete(animationId);
-                if (callback) callback();
+                label = labels.square({
+                    square: square.id,
+                    piece: piece ? piece.color + piece.type : null,
+                    selected,
+                    target: Boolean(picked) && square.hasHint()
+                });
             }
-        };
-
-        this.activeAnimations.set(animationId, { element, animate, callback });
-        requestAnimationFrame(animate);
-
-        return animationId;
-    }
-
-    /**
-     * Cancels an animation
-     * @param {number} animationId - Animation ID to cancel
-     */
-    cancel(animationId) {
-        if (this.activeAnimations.has(animationId)) {
-            this.activeAnimations.delete(animationId);
+            if (element.getAttribute('aria-label') !== label) element.setAttribute('aria-label', label);
+            if (this._mode === 'grid') {
+                const state = String(selected);
+                if (element.getAttribute('aria-selected') !== state) element.setAttribute('aria-selected', state);
+            }
         }
     }
 
-    /**
-     * Cancels all animations
-     */
-    cancelAll() {
-        this.activeAnimations.clear();
+    say(text) {
+        if (!this._said || !text) return;
+        const line = text[0].toUpperCase() + text.slice(1);
+        // The same words twice are heard once, unless something is different
+        this._said.textContent = this._said.textContent === line ? `${line}\u00a0` : line;
     }
 
     /**
-     * Gets initial value for a property
-     * @private
-     * @param {HTMLElement} element - Element
-     * @param {string} property - Property name
-     * @returns {number} Initial value
+     * Makes a square the one that Tab reaches
+     * @param {Square} square
+     * @param {boolean} [focus]
      */
-    _getInitialValue(element, property) {
-        if (!element || !element.style) return 0;
-        switch (property) {
-            case 'opacity':
-                return parseFloat(getComputedStyle(element).opacity) || 1;
-            case 'left':
-                return parseFloat(element.style.left) || 0;
-            case 'top':
-                return parseFloat(element.style.top) || 0;
-            case 'scale':
-                return 1;
-            default:
-                return 0;
+    moveTo(square, focus = false) {
+        if (!square || this._mode !== 'grid') return;
+        if (this.at) this.at.element.tabIndex = -1;
+        this.at = square;
+        square.element.tabIndex = 0;
+        if (focus) square.element.focus({ preventScroll: false });
+    }
+
+    /** The focus follows a click only if it was already on the board */
+    follow(square) {
+        const { activeElement } = this.boardService.element.getRootNode();
+        this.moveTo(square, this.boardService.element.contains(activeElement));
+    }
+
+    /**
+     * The square a key goes to, or null when it is not a key that moves
+     * @param {KeyboardEvent} event
+     * @returns {Square|null}
+     */
+    destination(event) {
+        const { row, col } = this.at;
+        // Up is up on the screen, whoever is at the bottom
+        const up = this.boardService.element.classList.contains('flipped') ? -1 : 1;
+        const corner = event.ctrlKey || event.metaKey;
+        const clamp = (value) => Math.max(1, Math.min(8, value));
+        const first = up === 1 ? 1 : 8;
+        const last = 9 - first;
+        let to;
+        switch (event.key) {
+            case 'ArrowUp': to = [row + up, col]; break;
+            case 'ArrowDown': to = [row - up, col]; break;
+            case 'ArrowRight': to = [row, col + up]; break;
+            case 'ArrowLeft': to = [row, col - up]; break;
+            case 'Home': to = [corner ? last : row, first]; break;
+            case 'End': to = [corner ? first : row, last]; break;
+            default: return this._typedSquare(event);
         }
+        return this.boardService.getSquare(FILES[clamp(to[1]) - 1] + clamp(to[0]));
     }
 
-    /**
-     * Interpolates between two values
-     * @private
-     * @param {number} start - Start value
-     * @param {number} end - End value
-     * @param {number} progress - Progress (0-1)
-     * @returns {number} Interpolated value
-     */
-    _interpolateValue(start, end, progress) {
-        return start + (end - start) * progress;
+    /** "e" and then "4" is a way to say e4 */
+    _typedSquare({ key, ctrlKey, metaKey, altKey }) {
+        const file = this._typed;
+        this._typed = null;
+        if (ctrlKey || metaKey || altKey || key.length !== 1) return null;
+        if (file && /[1-8]/.test(key)) return this.boardService.getSquare(file + key);
+        if (/[a-h]/i.test(key)) this._typed = key.toLowerCase();
+        return null;
     }
 
-    /**
-     * Applies animated value to element
-     * @private
-     * @param {HTMLElement} element - Element
-     * @param {string} property - Property name
-     * @param {number} value - Value to apply
-     */
-    _applyValue(element, property, value) {
-        if (!element || !element.style) return;
-        switch (property) {
-            case 'opacity':
-                element.style.opacity = value;
-                break;
-            case 'left':
-                element.style.left = value + 'px';
-                break;
-            case 'top':
-                element.style.top = value + 'px';
-                break;
-            case 'scale':
-                element.style.transform = `scale(${value})`;
-                break;
-            default:
-                element.style[property] = value;
-        }
-    }
-
-    /**
-     * Cleans up resources
-     */
     destroy() {
-        this.cancelAll();
+        const { element } = this.boardService;
+        if (element) Object.keys(this._given).forEach((name) => element.removeAttribute(name));
+        this._given = {};
+        this._said?.remove();
+        this._said = null;
+        this._mode = null;
+        this.at = null;
     }
 }
 
 /**
- * Service for managing board setup and DOM operations
+ * The element of the board: its squares, its size and its colours
  * @module services/BoardService
  * @since 2.0.0
  */
 
 
-/**
- * Service responsible for board DOM manipulation and setup
- * @class
- */
+const DEFAULT_SIZE = 400;
+
 class BoardService {
     /**
-     * Creates a new BoardService instance
      * @param {ChessboardConfig} config - Board configuration
      */
     constructor(config) {
         this.config = config;
         this.element = null;
         this.squares = {};
+        this._list = [];
+        this._ownClass = null;
+        this._observer = null;
     }
 
     /**
-     * Builds the board DOM element and attaches it to the configured container
-     * @throws {DOMError} When the container element cannot be found
+     * Takes the element of the page and makes it a board
+     * @throws {DOMError} When it is not there
      */
     buildBoard() {
-        this.element = document.getElementById(this.config.id_div);
+        const { container, id_div } = this.config;
+        this.element = container || document.getElementById(id_div);
         if (!this.element) {
-            throw new DOMError(ERROR_MESSAGES.invalid_id_div + this.config.id_div, this.config.id_div);
+            throw new DOMError(ERROR_MESSAGES.invalid_id_div + id_div, id_div);
         }
-
+        this._ownClass ??= this.element.className;
+        this.element.innerHTML = '';
         this.resize(this.config.size);
-        this.element.className = "board";
+        this.element.className = 'board';
+        this.paint();
+    }
+
+    /** Puts the colours of the options on this board, and on no other */
+    paint() {
+        this.element.classList.toggle('coordinates', this.config.coordinates);
+        const { element } = this;
+        const { colors } = this.config;
+        const above = element.parentElement;
+        const root = document.documentElement;
+        // A page that gives --name to an element around the board still has the last word, as it does when it gives
+        // it to the board itself: the option goes under a second name, --cb-name, which the stylesheet falls back to
+        const kept = new Set();
+        if (above && above !== root) {
+            const [near, far] = [getComputedStyle(above), getComputedStyle(root)];
+            Object.keys(colors).forEach((name) => {
+                if (near.getPropertyValue(`--${name}`).trim() !== far.getPropertyValue(`--${name}`).trim()) kept.add(name);
+            });
+        }
+        Object.entries(colors).forEach(([name, value]) => {
+            if (kept.has(name)) element.style.removeProperty(`--cb-${name}`);
+            else element.style.setProperty(`--cb-${name}`, value);
+        });
+        // On the page too, as before 2.5: it may use these names around the board. The last board wins there
+        this.config.setRootProperties();
     }
 
     /**
-     * Creates all 64 squares and adds them to the board
-     * @param {Function} coordConverter - Function to convert row/col to real coordinates
+     * Creates the 64 squares, in eight rows that take no room of their own
+     * @param {Function} coordConverter - From row and column of the drawing to rank and file
      */
     buildSquares(coordConverter) {
         for (let row = 0; row < BOARD_SIZE.ROWS; row++) {
+            const line = document.createElement('div');
+            line.className = 'board-row';
             for (let col = 0; col < BOARD_SIZE.COLS; col++) {
-                const [squareRow, squareCol] = coordConverter(row, col);
-                const square = new Square(squareRow, squareCol);
-
-                this.squares[square.getId()] = square;
-                this.element.appendChild(square.element);
+                const square = new Square(...coordConverter(row, col));
+                this.squares[square.id] = square;
+                line.appendChild(square.element);
             }
+            this.element.appendChild(line);
         }
+        this._list = Object.values(this.squares);
     }
 
-    /**
-     * Removes all squares from the board and cleans up their resources
-     * Best practice: always destroy JS objects and DOM nodes, and clear references.
-     */
     removeSquares() {
-        for (const square of Object.values(this.squares)) {
-            // Always call destroy to remove DOM and clear piece reference
-            square.destroy();
-        }
+        this._list.forEach((square) => square.destroy());
         this.squares = {};
+        this._list = [];
     }
 
-    /**
-     * Removes all content from the board element
-     * Best practice: clear DOM and force element to be re-fetched on next build.
-     */
     removeBoard() {
+        this._stopFollowing();
         if (this.element) {
             this.element.innerHTML = '';
             this.element = null;
@@ -3010,78 +2339,92 @@ class BoardService {
     }
 
     /**
-     * Resizes the board to the specified size
-     * @param {number|string} value - Size in pixels or 'auto'
-     * @throws {ValidationError} When size value is invalid
+     * @param {number|string} value - Pixels, or 'auto' to follow the room the page gives
+     * @throws {ValidationError} When it is neither
      */
     resize(value) {
+        this._stopFollowing();
         if (value === 'auto') {
-            const size = this._calculateAutoSize();
-            this.resize(size);
-        } else if (typeof value !== 'number') {
-            throw new ValidationError(ERROR_MESSAGES.invalid_value + value, 'size', value);
+            this._setSize(this._calculateAutoSize() || DEFAULT_SIZE);
+            this._follow();
+        } else if (typeof value === 'number') {
+            this._setSize(value);
         } else {
-            document.documentElement.style.setProperty('--dimBoard', value + 'px');
+            throw new ValidationError(ERROR_MESSAGES.invalid_value + value, 'size', value);
         }
     }
 
+    _setSize(pixels) {
+        this.element.style.setProperty('--cb-dimBoard', `${pixels}px`);
+        document.documentElement.style.setProperty('--dimBoard', `${pixels}px`);
+    }
+
     /**
-     * Calculates the optimal size when 'auto' is specified
+     * The room the page would give to the element if it were empty, or 0 when that is none
      * @private
-     * @returns {number} Calculated size in pixels
      */
     _calculateAutoSize() {
-        if (!this.element) return 400; // Default fallback
-
-        const { offsetWidth, offsetHeight } = this.element;
-
-        if (offsetWidth === 0) {
-            return offsetHeight || 400;
-        } else if (offsetHeight === 0) {
-            return offsetWidth;
-        } else {
-            return Math.min(offsetWidth, offsetHeight);
-        }
+        const { element } = this;
+        if (!element.parentNode) return 0;
+        // An empty copy takes its place for as long as it takes to measure it
+        const probe = element.cloneNode(false);
+        probe.className = this._ownClass;
+        const { position } = element.style;
+        element.style.position = 'absolute';
+        element.parentNode.insertBefore(probe, element);
+        const { offsetWidth: width, offsetHeight: height } = probe;
+        probe.remove();
+        element.style.position = position;
+        return width && height ? Math.min(width, height) : width || height;
     }
 
-    /**
-     * Gets a square by its ID
-     * @param {string} squareId - Square identifier (e.g., 'e4')
-     * @returns {Square|null} The square or null if not found
-     */
-    getSquare(squareId) {
-        return this.squares[squareId] || null;
+    _follow() {
+        const { parentElement } = this.element;
+        if (typeof ResizeObserver === 'undefined' || !parentElement) return;
+        let last = null;
+        this._observer = new ResizeObserver(([{ contentRect }]) => {
+            const room = `${contentRect.width} ${contentRect.height}`;
+            // The first call only says that the watching has begun
+            if (last !== null && room !== last && this.element) {
+                const size = this._calculateAutoSize();
+                if (size) this._setSize(size);
+            }
+            last = room;
+        });
+        this._observer.observe(parentElement);
     }
 
-    /**
-     * Gets all squares
-     * @returns {Object.<string, Square>} All squares indexed by ID
-     */
-    getAllSquares() {
-        return { ...this.squares };
+    _stopFollowing() {
+        this._observer?.disconnect();
+        this._observer = null;
     }
 
+    /** @returns {Square|null} */
+    getSquare(squareId) { return this.squares[squareId] || null; }
+
+    /** @returns {Object.<string, Square>} */
+    getAllSquares() { return { ...this.squares }; }
+
+    /** @returns {Square[]} The squares from a8 to h1 */
+    list() { return this._list; }
+
     /**
-     * Applies a method to all squares
-     * @param {string} methodName - Name of the method to call on each square
-     * @param {...*} args - Arguments to pass to the method
+     * Calls a method on each square
+     * @param {string} methodName
      */
     applyToAllSquares(methodName, ...args) {
-        for (const square of Object.values(this.squares)) {
-            if (typeof square[methodName] === 'function') {
-                square[methodName](...args);
-            }
-        }
+        for (const square of this._list) square[methodName]?.(...args);
     }
 
-    /**
-     * Cleans up all resources
-     */
+    /** Gives the element back as it was found */
     destroy() {
+        const { element } = this;
         this.removeSquares();
         this.removeBoard();
-        this.element = null;
-        this.squares = {};
+        if (!element) return;
+        element.className = this._ownClass;
+        Array.from(element.style).filter((name) => name.startsWith('--cb-')).forEach((name) => element.style.removeProperty(name));
+        if (!element.getAttribute('style')) element.removeAttribute('style');
     }
 }
 
@@ -3251,7 +2594,7 @@ class CoordinateService {
             const y = row * squareHeight;
             
             return { x, y };
-        } catch (error) {
+        } catch {
             return null;
         }
     }
@@ -3291,7 +2634,7 @@ class CoordinateService {
             const colDiff = Math.abs(toCol - fromCol);
             
             return Math.sqrt(rowDiff * rowDiff + colDiff * colDiff);
-        } catch (error) {
+        } catch {
             return 0;
         }
     }
@@ -3320,23 +2663,6 @@ class CoordinateService {
     }
 
     /**
-     * Sets the board orientation
-     * @param {string} orientation - 'w' for white, 'b' for black
-     * @throws {ValidationError} When orientation is invalid
-     */
-    setOrientation(orientation) {
-        if (orientation !== 'w' && orientation !== 'b') {
-            throw new ValidationError(
-                ERROR_MESSAGES.invalid_orientation + orientation,
-                'orientation',
-                orientation
-            );
-        }
-        
-        this.config.orientation = orientation;
-    }
-
-    /**
      * Gets the current orientation
      * @returns {string} Current orientation ('w' or 'b')
      */
@@ -3362,13 +2688,6 @@ class CoordinateService {
         }
         
         this.config.orientation = normalizedOrientation;
-    }
-
-    /**
-     * Flips the board orientation
-     */
-    flipOrientation() {
-        this.config.orientation = this.isWhiteOriented() ? 'b' : 'w';
     }
 
     /**
@@ -3437,816 +2756,29 @@ class CoordinateService {
 }
 
 /**
- * Performance utilities for smooth interactions and monitoring
- * @module utils/performance
- * @since 2.0.0
- */
-
-/**
- * Performance monitoring class for measuring and tracking performance metrics
- * @class
- */
-class PerformanceMonitor {
-    /**
-     * Creates a new PerformanceMonitor instance
-     */
-    constructor() {
-        this.metrics = new Map();
-        this.observers = new Map();
-        this.isEnabled = typeof performance !== 'undefined' && performance.mark;
-        
-        if (this.isEnabled) {
-            this._setupObservers();
-        }
-    }
-    
-    /**
-     * Sets up performance observers for automatic metrics collection
-     * @private
-     */
-    _setupObservers() {
-        try {
-            // Performance Observer for paint metrics
-            if (typeof PerformanceObserver !== 'undefined') {
-                const paintObserver = new PerformanceObserver((list) => {
-                    for (const entry of list.getEntries()) {
-                        this.recordMetric(entry.name, entry.startTime);
-                    }
-                });
-                
-                paintObserver.observe({ entryTypes: ['paint'] });
-                this.observers.set('paint', paintObserver);
-            }
-        } catch (error) {
-            console.warn('Performance observers not available:', error.message);
-        }
-    }
-    
-    /**
-     * Starts measuring performance for a given operation
-     * @param {string} name - Name of the operation
-     */
-    startMeasure(name) {
-        if (!this.isEnabled) return;
-        
-        try {
-            performance.mark(`${name}-start`);
-        } catch (error) {
-            console.warn(`Failed to start performance measure for ${name}:`, error.message);
-        }
-    }
-    
-    /**
-     * Ends measuring performance for a given operation
-     * @param {string} name - Name of the operation
-     * @returns {number} Duration in milliseconds
-     */
-    endMeasure(name) {
-        if (!this.isEnabled) return 0;
-        
-        try {
-            performance.mark(`${name}-end`);
-            const measure = performance.measure(name, `${name}-start`, `${name}-end`);
-            
-            this.recordMetric(name, measure.duration);
-            
-            // Clean up marks
-            performance.clearMarks(`${name}-start`);
-            performance.clearMarks(`${name}-end`);
-            performance.clearMeasures(name);
-            
-            return measure.duration;
-        } catch (error) {
-            console.warn(`Failed to end performance measure for ${name}:`, error.message);
-            return 0;
-        }
-    }
-    
-    /**
-     * Records a metric value
-     * @param {string} name - Metric name
-     * @param {number} value - Metric value
-     */
-    recordMetric(name, value) {
-        if (!this.metrics.has(name)) {
-            this.metrics.set(name, {
-                count: 0,
-                total: 0,
-                min: Infinity,
-                max: -Infinity,
-                values: []
-            });
-        }
-        
-        const metric = this.metrics.get(name);
-        metric.count++;
-        metric.total += value;
-        metric.min = Math.min(metric.min, value);
-        metric.max = Math.max(metric.max, value);
-        metric.values.push(value);
-        
-        // Keep only last 100 values to prevent memory leaks
-        if (metric.values.length > 100) {
-            metric.values.shift();
-        }
-    }
-    
-    /**
-     * Gets metrics summary
-     * @returns {Object} Metrics summary
-     */
-    getMetrics() {
-        const summary = {};
-        
-        for (const [name, metric] of this.metrics) {
-            summary[name] = {
-                count: metric.count,
-                average: metric.total / metric.count,
-                min: metric.min,
-                max: metric.max,
-                total: metric.total,
-                p95: this._calculatePercentile(metric.values, 95),
-                p99: this._calculatePercentile(metric.values, 99)
-            };
-        }
-        
-        return summary;
-    }
-    
-    /**
-     * Calculates percentile for a set of values
-     * @private
-     * @param {Array<number>} values - Array of values
-     * @param {number} percentile - Percentile to calculate (0-100)
-     * @returns {number} Percentile value
-     */
-    _calculatePercentile(values, percentile) {
-        if (values.length === 0) return 0;
-        
-        const sorted = [...values].sort((a, b) => a - b);
-        const index = Math.ceil((percentile / 100) * sorted.length) - 1;
-        return sorted[Math.max(0, index)];
-    }
-    
-    /**
-     * Clears all metrics
-     */
-    clearMetrics() {
-        this.metrics.clear();
-    }
-    
-    /**
-     * Destroys the performance monitor and cleans up resources
-     */
-    destroy() {
-        // Disconnect observers
-        for (const observer of this.observers.values()) {
-            if (observer && typeof observer.disconnect === 'function') {
-                observer.disconnect();
-            }
-        }
-        
-        this.observers.clear();
-        this.metrics.clear();
-    }
-}
-
-/**
- * Throttle function to limit how often a function can be called
- * @param {Function} func - Function to throttle
- * @param {number} limit - Time limit in milliseconds
- * @returns {Function} Throttled function
- */
-function throttle(func, limit) {
-    let inThrottle;
-    return function(...args) {
-        const context = this;
-        if (!inThrottle) {
-            func.apply(context, args);
-            inThrottle = true;
-            setTimeout(() => inThrottle = false, limit);
-        }
-    };
-}
-
-/**
- * Debounce function to delay function execution
- * @param {Function} func - Function to debounce
- * @param {number} delay - Delay in milliseconds
- * @returns {Function} Debounced function
- */
-function debounce(func, delay) {
-    let timeoutId;
-    return function(...args) {
-        const context = this;
-        clearTimeout(timeoutId);
-        timeoutId = setTimeout(() => func.apply(context, args), delay);
-    };
-}
-
-/**
- * Request animation frame throttle for smooth animations
- * @param {Function} func - Function to throttle
- * @returns {Function} RAF throttled function
- */
-function rafThrottle(func) {
-    let isThrottled = false;
-    return function(...args) {
-        if (isThrottled) return;
-        
-        const context = this;
-        
-        isThrottled = true;
-        requestAnimationFrame(() => {
-            func.apply(context, args);
-            isThrottled = false;
-        });
-    };
-}
-
-/**
- * High performance transform utility with hardware acceleration
- * @param {HTMLElement} element - Element to transform
- * @param {number} x - X coordinate
- * @param {number} y - Y coordinate
- * @param {number} [scale=1] - Scale factor
- */
-function setTransform(element, x, y, scale = 1) {
-    if (!element || !element.style) return;
-    
-    // Use transform3d for hardware acceleration
-    element.style.transform = `translate3d(${x}px, ${y}px, 0) scale(${scale})`;
-    
-    // Promote to composite layer for better performance
-    element.style.willChange = 'transform';
-}
-
-/**
- * Reset element position efficiently
- * @param {HTMLElement} element - Element to reset
- */
-function resetTransform(element) {
-    if (!element || !element.style) return;
-    
-    element.style.transform = '';
-    element.style.left = '';
-    element.style.top = '';
-    element.style.willChange = '';
-}
-
-/**
- * Memory-efficient batch DOM operations
- * @param {Function} callback - Callback containing DOM operations
- * @returns {*} Result of the callback
- */
-function batchDOMOperations(callback) {
-    return new Promise((resolve) => {
-        requestAnimationFrame(() => {
-            const result = callback();
-            resolve(result);
-        });
-    });
-}
-
-/**
- * Optimized element visibility check
- * @param {HTMLElement} element - Element to check
- * @returns {boolean} True if element is visible
- */
-function isElementVisible(element) {
-    if (!element || !element.getBoundingClientRect) return false;
-    
-    const rect = element.getBoundingClientRect();
-    return (
-        rect.width > 0 &&
-        rect.height > 0 &&
-        rect.bottom > 0 &&
-        rect.right > 0 &&
-        rect.top < (window.innerHeight || document.documentElement.clientHeight) &&
-        rect.left < (window.innerWidth || document.documentElement.clientWidth)
-    );
-}
-
-/**
- * Memory usage tracking utility
- * @returns {Object} Memory usage information
- */
-function getMemoryUsage() {
-    if (typeof performance !== 'undefined' && performance.memory) {
-        return {
-            used: performance.memory.usedJSHeapSize,
-            total: performance.memory.totalJSHeapSize,
-            limit: performance.memory.jsHeapSizeLimit
-        };
-    }
-    
-    return {
-        used: 0,
-        total: 0,
-        limit: 0,
-        supported: false
-    };
-}
-
-/**
- * Cross-browser utilities for consistent drag & drop behavior
- */
-
-/**
- * Detect browser type and version
- * @returns {Object} Browser information
- */
-function getBrowserInfo() {
-    const ua = navigator.userAgent;
-    const isChrome = ua.includes('Chrome') && !ua.includes('Edg');
-    const isFirefox = ua.includes('Firefox');
-    const isSafari = ua.includes('Safari') && !ua.includes('Chrome');
-    const isEdge = ua.includes('Edg');
-    
-    return {
-        isChrome,
-        isFirefox,
-        isSafari,
-        isEdge,
-        devicePixelRatio: window.devicePixelRatio || 1,
-        userAgent: ua
-    };
-}
-
-/**
- * Browser-specific drag optimizations
- */
-const DragOptimizations = {
-    /**
-     * Apply browser-specific optimizations to an element
-     * @param {HTMLElement} element - Element to optimize
-     */
-    enableForDrag(element) {
-        const browserInfo = getBrowserInfo();
-        
-        // Base optimizations for all browsers
-        element.style.willChange = 'left, top';
-        element.style.pointerEvents = 'none'; // Prevent conflicts
-        
-        // Chrome-specific optimizations
-        if (browserInfo.isChrome) {
-            element.style.transform = 'translateZ(0)'; // Force hardware acceleration
-        }
-        
-        // Firefox-specific optimizations
-        if (browserInfo.isFirefox) {
-            element.style.backfaceVisibility = 'hidden';
-        }
-    },
-    
-    /**
-     * Clean up optimizations after drag
-     * @param {HTMLElement} element - Element to clean up
-     */
-    cleanupAfterDrag(element) {
-        element.style.willChange = 'auto';
-        element.style.pointerEvents = '';
-        element.style.transform = '';
-        element.style.backfaceVisibility = '';
-    }
-};
-
-/**
- * Structured logging system for Chessboard.js
- * @module utils/logger
- * @since 2.0.0
- */
-
-/**
- * Log levels in order of severity
- * @constant
- * @type {Object}
- */
-const LOG_LEVELS = Object.freeze({
-    DEBUG: 0,
-    INFO: 1,
-    WARN: 2,
-    ERROR: 3,
-    NONE: 4
-});
-
-/**
- * Default logger configuration
- * @constant
- * @type {Object}
- */
-const DEFAULT_CONFIG = Object.freeze({
-    level: LOG_LEVELS.INFO,
-    enableColors: true,
-    enableTimestamp: true,
-    enableStackTrace: true,
-    maxLogSize: 1000,
-    enableConsole: true,
-    enableStorage: false,
-    storageKey: 'chessboard-logs'
-});
-
-/**
- * ANSI color codes for console output
- * @constant
- * @type {Object}
- */
-const COLORS = Object.freeze({
-    DEBUG: '\x1b[36m',    // Cyan
-    INFO: '\x1b[32m',     // Green
-    WARN: '\x1b[33m',     // Yellow
-    ERROR: '\x1b[31m',    // Red
-    RESET: '\x1b[0m'      // Reset
-});
-
-/**
- * Structured logger class with configurable output and filtering
- * @class
- */
-class Logger {
-    /**
-     * Creates a new Logger instance
-     * @param {Object} [config] - Logger configuration
-     * @param {string} [name] - Logger name/namespace
-     */
-    constructor(config = {}, name = 'Chessboard') {
-        this.config = { ...DEFAULT_CONFIG, ...config };
-        this.name = name;
-        this.logs = [];
-        this.startTime = Date.now();
-        
-        // Create bound methods for better performance
-        this.debug = this._createLogMethod('DEBUG');
-        this.info = this._createLogMethod('INFO');
-        this.warn = this._createLogMethod('WARN');
-        this.error = this._createLogMethod('ERROR');
-        
-        // Performance tracking
-        this.performances = new Map();
-        
-        // Initialize storage if enabled
-        if (this.config.enableStorage) {
-            this._initStorage();
-        }
-    }
-
-    /**
-     * Creates a log method for a specific level
-     * @private
-     * @param {string} level - Log level
-     * @returns {Function} Log method
-     */
-    _createLogMethod(level) {
-        return (message, data = {}, error = null) => {
-            this._log(level, message, data, error);
-        };
-    }
-
-    /**
-     * Core logging method
-     * @private
-     * @param {string} level - Log level
-     * @param {string} message - Log message
-     * @param {Object} data - Additional data
-     * @param {Error} error - Error object
-     */
-    _log(level, message, data, error) {
-        const levelNumber = LOG_LEVELS[level];
-        
-        // Filter by level
-        if (levelNumber < this.config.level) {
-            return;
-        }
-        
-        // Create log entry
-        const entry = this._createLogEntry(level, message, data, error);
-        
-        // Store log entry
-        this._storeLogEntry(entry);
-        
-        // Output to console
-        if (this.config.enableConsole) {
-            this._outputToConsole(entry);
-        }
-        
-        // Store in localStorage if enabled
-        if (this.config.enableStorage) {
-            this._storeInStorage(entry);
-        }
-    }
-
-    /**
-     * Creates a structured log entry
-     * @private
-     * @param {string} level - Log level
-     * @param {string} message - Log message
-     * @param {Object} data - Additional data
-     * @param {Error} error - Error object
-     * @returns {Object} Log entry
-     */
-    _createLogEntry(level, message, data, error) {
-        const entry = {
-            timestamp: new Date().toISOString(),
-            level,
-            logger: this.name,
-            message,
-            data: { ...data },
-            runtime: Date.now() - this.startTime
-        };
-        
-        // Add error details if provided
-        if (error) {
-            entry.error = {
-                name: error.name,
-                message: error.message,
-                stack: this.config.enableStackTrace ? error.stack : null
-            };
-        }
-        
-        // Add performance context if available
-        if (typeof performance !== 'undefined' && performance.memory) {
-            entry.memory = {
-                used: Math.round(performance.memory.usedJSHeapSize / 1024 / 1024),
-                total: Math.round(performance.memory.totalJSHeapSize / 1024 / 1024)
-            };
-        }
-        
-        return entry;
-    }
-
-    /**
-     * Stores log entry in memory
-     * @private
-     * @param {Object} entry - Log entry
-     */
-    _storeLogEntry(entry) {
-        this.logs.push(entry);
-        
-        // Limit log size
-        if (this.logs.length > this.config.maxLogSize) {
-            this.logs.shift();
-        }
-    }
-
-    /**
-     * Outputs log entry to console
-     * @private
-     * @param {Object} entry - Log entry
-     */
-    _outputToConsole(entry) {
-        const color = this.config.enableColors ? COLORS[entry.level] : '';
-        const reset = this.config.enableColors ? COLORS.RESET : '';
-        const timestamp = this.config.enableTimestamp ? 
-            `[${new Date(entry.timestamp).toLocaleTimeString()}] ` : '';
-        
-        const prefix = `${color}${timestamp}[${entry.logger}:${entry.level}]${reset}`;
-        const message = `${prefix} ${entry.message}`;
-        
-        // Choose console method based on level
-        const consoleMethod = this._getConsoleMethod(entry.level);
-        
-        if (Object.keys(entry.data).length > 0 || entry.error) {
-            consoleMethod(message, {
-                data: entry.data,
-                error: entry.error,
-                runtime: `${entry.runtime}ms`
-            });
-        } else {
-            consoleMethod(message);
-        }
-    }
-
-    /**
-     * Gets appropriate console method for log level
-     * @private
-     * @param {string} level - Log level
-     * @returns {Function} Console method
-     */
-    _getConsoleMethod(level) {
-        switch (level) {
-            case 'DEBUG':
-                return console.debug || console.log;
-            case 'INFO':
-                return console.info || console.log;
-            case 'WARN':
-                return console.warn || console.log;
-            case 'ERROR':
-                return console.error || console.log;
-            default:
-                return console.log;
-        }
-    }
-
-    /**
-     * Initializes localStorage for log storage
-     * @private
-     */
-    _initStorage() {
-        if (typeof localStorage === 'undefined') {
-            this.config.enableStorage = false;
-            return;
-        }
-        
-        try {
-            // Test localStorage availability
-            localStorage.setItem('test', 'test');
-            localStorage.removeItem('test');
-        } catch (error) {
-            this.config.enableStorage = false;
-            console.warn('localStorage not available, disabling log storage');
-        }
-    }
-
-    /**
-     * Stores log entry in localStorage
-     * @private
-     * @param {Object} entry - Log entry
-     */
-    _storeInStorage(entry) {
-        if (!this.config.enableStorage) {
-            return;
-        }
-        
-        try {
-            const stored = JSON.parse(localStorage.getItem(this.config.storageKey) || '[]');
-            stored.push(entry);
-            
-            // Limit stored logs
-            if (stored.length > this.config.maxLogSize) {
-                stored.shift();
-            }
-            
-            localStorage.setItem(this.config.storageKey, JSON.stringify(stored));
-        } catch (error) {
-            console.warn('Failed to store log entry:', error);
-        }
-    }
-
-    /**
-     * Starts performance measurement
-     * @param {string} name - Performance measurement name
-     */
-    startPerformance(name) {
-        this.performances.set(name, {
-            start: performance.now(),
-            measurements: []
-        });
-        
-        this.debug(`Started performance measurement: ${name}`);
-    }
-
-    /**
-     * Ends performance measurement
-     * @param {string} name - Performance measurement name
-     * @returns {number} Duration in milliseconds
-     */
-    endPerformance(name) {
-        const perf = this.performances.get(name);
-        if (!perf) {
-            this.warn(`Performance measurement not found: ${name}`);
-            return 0;
-        }
-        
-        const duration = performance.now() - perf.start;
-        perf.measurements.push(duration);
-        
-        this.debug(`Performance measurement completed: ${name}`, {
-            duration: `${duration.toFixed(2)}ms`,
-            measurements: perf.measurements.length
-        });
-        
-        return duration;
-    }
-
-    /**
-     * Gets performance statistics
-     * @param {string} name - Performance measurement name
-     * @returns {Object} Performance statistics
-     */
-    getPerformanceStats(name) {
-        const perf = this.performances.get(name);
-        if (!perf || perf.measurements.length === 0) {
-            return null;
-        }
-        
-        const measurements = perf.measurements;
-        const total = measurements.reduce((sum, m) => sum + m, 0);
-        const avg = total / measurements.length;
-        const min = Math.min(...measurements);
-        const max = Math.max(...measurements);
-        
-        return {
-            name,
-            count: measurements.length,
-            total: total.toFixed(2),
-            average: avg.toFixed(2),
-            min: min.toFixed(2),
-            max: max.toFixed(2)
-        };
-    }
-
-    /**
-     * Creates a child logger with a specific namespace
-     * @param {string} namespace - Child logger namespace
-     * @returns {Logger} Child logger instance
-     */
-    child(namespace) {
-        return new Logger(this.config, `${this.name}:${namespace}`);
-    }
-
-    /**
-     * Sets log level
-     * @param {string} level - Log level
-     */
-    setLevel(level) {
-        if (LOG_LEVELS[level] !== undefined) {
-            this.config.level = LOG_LEVELS[level];
-        }
-    }
-
-    /**
-     * Gets current log level
-     * @returns {string} Current log level
-     */
-    getLevel() {
-        return Object.keys(LOG_LEVELS).find(key => LOG_LEVELS[key] === this.config.level);
-    }
-
-    /**
-     * Gets all stored logs
-     * @returns {Array} Array of log entries
-     */
-    getLogs() {
-        return [...this.logs];
-    }
-
-    /**
-     * Clears all stored logs
-     */
-    clearLogs() {
-        this.logs = [];
-        
-        if (this.config.enableStorage) {
-            try {
-                localStorage.removeItem(this.config.storageKey);
-            } catch (error) {
-                console.warn('Failed to clear stored logs:', error);
-            }
-        }
-    }
-
-    /**
-     * Exports logs as JSON
-     * @returns {string} JSON string of logs
-     */
-    exportLogs() {
-        return JSON.stringify(this.logs, null, 2);
-    }
-
-    /**
-     * Cleans up resources
-     */
-    destroy() {
-        this.clearLogs();
-        this.performances.clear();
-    }
-}
-
-/**
- * Default logger instance
- * @type {Logger}
- */
-const logger = new Logger();
-
-/**
- * Creates a logger with specific configuration
- * @param {Object} config - Logger configuration
- * @param {string} name - Logger name
- * @returns {Logger} Logger instance
- */
-function createLogger(config, name) {
-    return new Logger(config, name);
-}
-
-/**
- * Service for managing events and user interactions
+ * What a hand does on the board: clicks, drags with a mouse or a finger, keys
  * @module services/EventService
  * @since 2.0.0
  */
 
 
-/**
- * Service responsible for event handling and user interactions
- * @class
- */
+/** Pixels a piece has to be moved by before it leaves its square. A finger is less steady than a mouse */
+const SLIP = { mouse: 3, touch: 8 };
+
+/** The colour of what is drawn with the right button, as on Lichess */
+const penColor = ({ shiftKey, ctrlKey, altKey, metaKey }) => {
+    const first = shiftKey || ctrlKey;
+    const second = altKey || metaKey;
+    return first && second ? 'yellow' : second ? 'blue' : first ? 'red' : 'green';
+};
+
 class EventService {
     /**
-     * Creates a new EventService instance
-     * @param {ChessboardConfig} config - Board configuration
-     * @param {BoardService} boardService - Board service instance
-     * @param {MoveService} moveService - Move service instance
-     * @param {CoordinateService} coordinateService - Coordinate service instance
-     * @param {Chessboard} chessboard - Chessboard instance
+     * @param {ChessboardConfig} config
+     * @param {BoardService} boardService
+     * @param {MoveService} moveService
+     * @param {CoordinateService} coordinateService
+     * @param {Chessboard} chessboard
      */
     constructor(config, boardService, moveService, coordinateService, chessboard) {
         this.config = config;
@@ -4256,925 +2788,408 @@ class EventService {
         this.chessboard = chessboard;
 
         this.clicked = null;
-        this.isDragging = false;
-        this.isAnimating = false;
-        this.promoting = false;
-        this._isProcessingDrop = false;
-
-        this.eventListeners = new Map();
+        this.promotion = null;
+        this._drag = null;
+        this._pen = null;
+        this._deaf = false;
+        this._listeners = [];
     }
 
-    /**
-     * Adds event listeners to all squares
-     * @param {Function} onSquareClick - Callback for square clicks
-     * @param {Function} onPieceHover - Callback for piece hover
-     * @param {Function} onPieceLeave - Callback for piece leave
-     */
-    addListeners(onSquareClick, onPieceHover, onPieceLeave) {
-        // Remove existing listeners to avoid duplicates
+    /** @returns {boolean} A piece is in someone's hand */
+    get isDragging() { return Boolean(this._drag?.on); }
+
+    /** Listens to the board. Once for all the squares, whatever comes and goes on them */
+    addListeners() {
         this.removeListeners();
-
-        const squares = this.boardService.getAllSquares();
-
-        Object.values(squares).forEach(square => {
-            this._addSquareListeners(square, onSquareClick, onPieceHover, onPieceLeave);
-        });
+        const { element } = this.boardService;
+        this._listen(element, 'click', (event) => this._onClick(event));
+        this._listen(element, 'mouseover', (event) => this._onHover(event, true));
+        this._listen(element, 'mouseout', (event) => this._onHover(event, false));
+        this._listen(element, 'mousedown', (event) => this._onMouseDown(event));
+        this._listen(element, 'pointerdown', (event) => this._onPointerDown(event));
+        this._listen(element, 'keydown', (event) => this._onKeyDown(event));
+        this._listen(element, 'focusin', (event) => this._onFocus(event));
+        this._listen(element, 'dragstart', (event) => event.preventDefault());
+        this._listen(element, 'contextmenu', (event) => this.config.drawable && event.preventDefault());
     }
 
-    /**
-     * Adds event listeners to a specific square
-     * @private
-     * @param {Square} square - Square to add listeners to
-     * @param {Function} onSquareClick - Click callback
-     * @param {Function} onPieceHover - Hover callback
-     * @param {Function} onPieceLeave - Leave callback
-     */
-    _addSquareListeners(square, onSquareClick, onPieceHover, onPieceLeave) {
-        const listeners = [];
-
-        // Throttled hover handlers for performance
-        const throttledHover = rafThrottle((e) => {
-            if (!this.clicked && this.config.hints) {
-                onPieceHover(square);
-            }
-        });
-
-        const throttledLeave = rafThrottle((e) => {
-            if (!this.clicked && this.config.hints) {
-                onPieceLeave(square);
-            }
-        });
-
-        // Click handler
-        const handleClick = (e) => {
-            e.stopPropagation();
-            if (this.config.clickable && !this.isAnimating) {
-                // Cancel any pending drag operations on pieces in this square
-                if (square.piece && square.piece._dragTimeout) {
-                    clearTimeout(square.piece._dragTimeout);
-                    square.piece._dragTimeout = null;
-                }
-                onSquareClick(square);
-            }
-        };
-
-        // Add listeners
-        square.element.addEventListener('mouseover', throttledHover);
-        square.element.addEventListener('mouseout', throttledLeave);
-        square.element.addEventListener('click', handleClick);
-        // No touchstart: a tap ends in a click of its own, and would count twice
-
-        // Store listeners for cleanup
-        listeners.push(
-            { element: square.element, type: 'mouseover', handler: throttledHover },
-            { element: square.element, type: 'mouseout', handler: throttledLeave },
-            { element: square.element, type: 'click', handler: handleClick }
-        );
-
-        this.eventListeners.set(square.id, listeners);
+    _listen(target, type, handler, options) {
+        target.addEventListener(type, handler, options);
+        this._listeners.push(() => target.removeEventListener(type, handler, options));
     }
 
-    /**
-     * Creates a drag function for a piece
-     * @param {Square} square - Square containing the piece
-     * @param {Piece} piece - Piece to create drag function for
-     * @param {Function} onDragStart - Drag start callback
-     * @param {Function} onDragMove - Drag move callback
-     * @param {Function} onDrop - Drop callback
-     * @param {Function} onSnapback - Snapback callback
-     * @param {Function} onMove - Move execution callback
-     * @param {Function} onRemove - Remove piece callback
-     * @returns {Function} Drag event handler
-     */
-    createDragFunction(square, piece, onDragStart, onDragMove, onDrop, onSnapback, onMove, onRemove) {
-        
-        return (event) => {
-            event.preventDefault();
-
-            if (!this.config.draggable || !piece || this.isAnimating || this.isDragging) {
-                return;
-            }
-
-            const originalFrom = square;
-            let isDragging = false;
-            let from = originalFrom;
-            let to = square;
-            let previousHighlight = null;
-
-            const img = piece.element;
-
-            if (!this.moveService.canMove(from)) {
-                return;
-            }
-
-            // Until the button comes up again, no other piece can be picked up
-            this.isDragging = true;
-
-            // Track initial position for drag threshold
-            const startX = event.clientX || (event.touches && event.touches[0]?.clientX) || 0;
-            const startY = event.clientY || (event.touches && event.touches[0]?.clientY) || 0;
-
-            const moveAt = (event) => {
-                const boardElement = this.boardService.element;
-                const squareSize = boardElement.offsetWidth / 8;
-
-                // Get mouse coordinates
-                let clientX, clientY;
-                if (event.touches && event.touches[0]) {
-                    clientX = event.touches[0].clientX;
-                    clientY = event.touches[0].clientY;
-                } else {
-                    clientX = event.clientX;
-                    clientY = event.clientY;
-                }
-
-                // Calculate position relative to board
-                const boardRect = boardElement.getBoundingClientRect();
-                const x = clientX - boardRect.left - (squareSize / 2);
-                const y = clientY - boardRect.top - (squareSize / 2);
-
-                img.style.left = x + 'px';
-                img.style.top = y + 'px';
-
-                return true;
-            };
-
-            const onMouseMove = (event) => {
-                const currentX = event.clientX || 0;
-                const currentY = event.clientY || 0;
-                const deltaX = Math.abs(currentX - startX);
-                const deltaY = Math.abs(currentY - startY);
-
-                // Start dragging if mouse moved enough
-                if (!isDragging && (deltaX > 3 || deltaY > 3)) {
-                    isDragging = true;
-
-                    // During drag, we don't need to manage clicked state
-                    // The drag operation is independent of click state
-                    
-                    // Visual feedback
-                    if (this.config.clickable) {
-                        from.select();
-                        // Show hints would be handled by the main class
-                    }
-
-                    // Prepare piece for dragging
-                    // First, preserve the current computed dimensions
-                    const computedStyle = window.getComputedStyle(img);
-                    const currentWidth = computedStyle.width;
-                    const currentHeight = computedStyle.height;
-                    
-                    img.style.position = 'absolute';
-                    img.style.zIndex = '100';
-                    img.classList.add('dragging');
-                    
-                    // Explicitly set the dimensions to maintain size during drag
-                    img.style.width = currentWidth;
-                    img.style.height = currentHeight;
-
-                    DragOptimizations.enableForDrag(img);
-
-                    // Call drag start callback
-                    if (onDragStart(square, piece) === false) {
-                        cancelDrag();
-                        return;
-                    }
-                }
-
-                if (!isDragging) return;
-
-                if (!moveAt(event)) ;
-
-                // Update target square
-                const boardElement = this.boardService.element;
-                const boardRect = boardElement.getBoundingClientRect();
-                const x = event.clientX - boardRect.left;
-                const y = event.clientY - boardRect.top;
-
-                let newTo = null;
-                if (x >= 0 && x <= boardRect.width && y >= 0 && y <= boardRect.height) {
-                    const squareId = this.coordinateService.pixelToSquareID(x, y, boardElement);
-                    newTo = squareId ? this.boardService.getSquare(squareId) : null;
-                }
-
-                to = newTo;
-                onDragMove(from, to, piece);
-
-                // Update visual feedback
-                if (to !== previousHighlight) {
-                    to?.highlight();
-                    previousHighlight?.dehighlight();
-                    previousHighlight = to;
-                }
-            };
-
-            const stopListening = () => {
-                document.removeEventListener('mousemove', onMouseMove);
-                window.removeEventListener('mouseup', onMouseUp);
-                img.removeEventListener('mouseup', onMouseUp);
-                this.isDragging = false;
-            };
-
-            // onDragStart said no: the piece stays where it is
-            const cancelDrag = () => {
-                stopListening();
-                img.classList.remove('dragging');
-                ['position', 'zIndex', 'width', 'height'].forEach(property => { img.style[property] = ''; });
-                DragOptimizations.cleanupAfterDrag(img);
-                from.deselect();
-            };
-
-            const onMouseUp = () => {
-                // Clean up visual feedback
-                previousHighlight?.dehighlight();
-                stopListening();
-
-                // If this was just a click, don't interfere
-                if (!isDragging) {
-                    return;
-                }
-
-
-                // Clean up drag state
-                img.style.zIndex = '20';
-                img.classList.remove('dragging');
-                img.style.willChange = 'auto';
-                
-                // Clean up drag optimizations that might interfere with click
-                DragOptimizations.cleanupAfterDrag(img);
-
-                // Ensure clicked state is clean before handling drop
-                // This prevents drag operations from interfering with subsequent clicks
-                this.clicked = null;
-
-                // Handle drop
-                const dropResult = onDrop(originalFrom, to, piece);
-                const isTrashDrop = !to && (this.config.dropOffBoard === 'trash' || dropResult === 'trash');
-
-                if (isTrashDrop) {
-                    this._handleTrashDrop(originalFrom, onRemove);
-                } else if (!to) {
-                    // Reset piece position instantly for snapback
-                    img.style.position = '';
-                    img.style.left = '';
-                    img.style.top = '';
-                    img.style.transform = '';
-                    img.style.width = '';
-                    img.style.height = '';
-                    
-                    // Clean up drag optimizations
-                    DragOptimizations.cleanupAfterDrag(img);
-
-                    this._handleSnapback(originalFrom, piece, onSnapback);
-                    this._cleanupAfterFailedMove(originalFrom);
-                } else {
-                    // Handle drop like a click - simple and reliable
-                    this._handleDrop(originalFrom, to, piece, onMove, onSnapback);
-                }
-            };
-
-            // Attach event listeners
-            window.addEventListener('mouseup', onMouseUp, { once: true });
-            document.addEventListener('mousemove', onMouseMove);
-            img.addEventListener('mouseup', onMouseUp, { once: true });
-        };
+    /** @returns {Square|null} */
+    _squareOf(event) {
+        const element = event.target.closest?.('.square[data-square]');
+        return element ? this.boardService.getSquare(element.dataset.square) : null;
     }
 
-    /**
-     * Handles trash drop (piece removal)
-     * @private
-     * @param {Square} fromSquare - Source square
-     * @param {Function} onRemove - Callback to remove piece
-     */
-    _handleTrashDrop(fromSquare, onRemove) {
-        // Clear visual states
-        this.boardService.applyToAllSquares('unmoved');
-        this.boardService.applyToAllSquares('removeHint');
-        fromSquare.deselect();
-        
-        // Reset clicked state
-        this.clicked = null;
+    // --- Clicks ---
 
-        if (onRemove) {
-            onRemove(fromSquare);
-        }
-        
-        logger.debug('EventService: Trash drop executed, state cleaned up');
-    }
-
-    /**
-     * Handles snapback animation
-     * @private
-     * @param {Square} fromSquare - Source square
-     * @param {Piece} piece - Piece to snapback
-     * @param {Function} onSnapback - Snapback callback
-     */
-    _handleSnapback(fromSquare, piece, onSnapback) {
-        if (fromSquare && fromSquare.piece) {
-            if (onSnapback) {
-                onSnapback(fromSquare, piece);
-            }
-        }
-        
-        // Always cleanup state after snapback
-        logger.debug('EventService: Snapback executed, cleaning up state');
-    }
-
-    /**
-     * Handles successful drop
-     * @private
-     * @param {Square} fromSquare - Source square
-     * @param {Square} toSquare - Target square
-     * @param {Piece} piece - Piece being dropped
-     * @param {Function} onMove - Move callback
-     * @param {Function} onSnapback - Snapback callback
-     */
-    _handleDrop(fromSquare, toSquare, piece, onMove, onSnapback) {
-        
-        // CRITICAL FIX: Prevent multiple simultaneous drop operations
-        if (this.isAnimating || this._isProcessingDrop) {
+    _onClick(event) {
+        const square = this._squareOf(event);
+        if (!square) return;
+        event.stopPropagation();
+        // The click a browser sends at the end of a drag
+        if (this._deaf) {
+            this._deaf = false;
             return;
         }
-        
-        // Set processing flag to prevent interference
-        this._isProcessingDrop = true;
-        
-        const cleanup = () => {
-            this._isProcessingDrop = false;
-        };
-        
-        // The core issue is state management. A drop action should be atomic.
-        // It either succeeds or fails, and the state should be cleaned completely afterward.
-        // We should not be setting `this.clicked` here at all.
-
-        try {
-            // Check for promotion first, as it's a special case.
-            if (this.moveService.requiresPromotion(new Move$1(fromSquare, toSquare))) {
-            logger.debug('Drag move requires promotion:', fromSquare.id, '->', toSquare.id);
-
-            this.moveService.setupPromotion(
-                new Move$1(fromSquare, toSquare),
-                this.boardService.squares,
-                (selectedPromotion) => {
-                    logger.debug('Drag promotion selected:', selectedPromotion);
-                    this.boardService.applyToAllSquares('removePromotion');
-                    this.boardService.applyToAllSquares('removeCover');
-
-                    // Attempt the move with promotion.
-                    const moveResult = onMove(fromSquare, toSquare, selectedPromotion, true);
-                    if (moveResult) {
-                        this._schedulePromotionPieceReplacement(toSquare, selectedPromotion);
-                        this._cleanupAfterSuccessfulMove(fromSquare);
-                    } else {
-                        this._handleSnapback(fromSquare, piece, onSnapback);
-                        this._cleanupAfterFailedMove(fromSquare);
-                    }
-                    cleanup();
-                },
-                () => {
-                    logger.debug('Drag promotion cancelled');
-                    this.boardService.applyToAllSquares('removePromotion');
-                    this.boardService.applyToAllSquares('removeCover');
-                    this._handleSnapback(fromSquare, piece, onSnapback);
-                    this._cleanupAfterFailedMove(fromSquare);
-                    cleanup();
-                }
-            );
-        } else {
-            // Regular move.
-            const moveSuccess = onMove(fromSquare, toSquare, null, true);
-
-            if (moveSuccess) {
-                this._cleanupAfterSuccessfulMove(fromSquare);
-            } else {
-                this._handleSnapback(fromSquare, piece, onSnapback);
-                this._cleanupAfterFailedMove(fromSquare);
-            }
-            cleanup();
-        }
-        } catch (error) {
-            console.error('Error in _handleDrop:', error);
-            cleanup();
-        }
+        this.chessboard.accessibilityService.follow(square);
+        if (this.config.clickable) this.press(square);
     }
 
     /**
-     * Cleans up visual state after a SUCCESSFUL move
-     * @private
-     * @param {Square} fromSquare - Source square
+     * A square was pressed: picks its piece up, or puts down the one picked before
+     * @param {Square} square
+     * @returns {boolean} A move was played
      */
-    _cleanupAfterSuccessfulMove(fromSquare) {
-        // Always reset interaction state after any successful move (drag or click)
-        this.clicked = null;
-        this.isDragging = false;
-        
-        // Clear specific visual states related to the move
-        if (fromSquare) {
-            fromSquare.deselect();
-        }
-        
-        // Clean up ALL visual elements after a successful move
-        // This includes removing old move highlights to keep the board clean
-        this.boardService.applyToAllSquares('removeHint');
-        this.boardService.applyToAllSquares('dehighlight');
-        this.boardService.applyToAllSquares('removePromotion');
-        this.boardService.applyToAllSquares('removeCover');
-        
-        logger.debug('EventService: All visual state cleaned up after SUCCESSFUL move');
-    }
-
-    /**
-     * Cleans up visual state after a FAILED move (snapback, invalid move)
-     * @private
-     * @param {Square} fromSquare - Source square
-     */
-    _cleanupAfterFailedMove(fromSquare) {
-        // Reset interaction state but be more conservative with visual cleanup
-        this.clicked = null;
-        this.isDragging = false;
-        
-        // Clean specific visual elements related to failed operation
-        this.boardService.applyToAllSquares('removePromotion');
-        this.boardService.applyToAllSquares('removeCover');
-        this.boardService.applyToAllSquares('removeHint');
-        
-        // Only deselect the specific square that failed
-        if (fromSquare) {
-            fromSquare.deselect();
-        }
-        
-        // Don't aggressively clear all highlights - preserve move history
-        // this.boardService.applyToAllSquares('dehighlight');
-        
-        logger.debug('EventService: Conservative cleanup after FAILED move');
-    }
-
-    /**
-     * Animates piece to center of target square (visual only)
-     * @private
-     * @param {Piece} piece - Piece to animate
-     * @param {Square} targetSquare - Target square
-     * @param {Function} callback - Callback when animation completes
-     */
-    _animatePieceToCenter(piece, targetSquare, callback = null) {
-        if (!piece || !targetSquare) {
-            if (callback) callback();
-            return;
-        }
-
-        const duration = this.config.dropCenterTime;
-
-        // Get current position of piece element
-        const sourceRect = piece.element.getBoundingClientRect();
-        const targetRect = targetSquare.element.getBoundingClientRect();
-
-        const x_start = sourceRect.left + sourceRect.width / 2;
-        const y_start = sourceRect.top + sourceRect.height / 2;
-        const x_end = targetRect.left + targetRect.width / 2;
-        const y_end = targetRect.top + targetRect.height / 2;
-        const dx = x_end - x_start;
-        const dy = y_end - y_start;
-
-        if (Math.abs(dx) < 1 && Math.abs(dy) < 1) {
-            // Already centered, just reset styles
-            piece.element.style.position = '';
-            piece.element.style.left = '';
-            piece.element.style.top = '';
-            piece.element.style.transform = '';
-            piece.element.style.zIndex = '';
-            if (callback) callback();
-            return;
-        }
-
-        const keyframes = [
-            { transform: 'translate(0, 0)' },
-            { transform: `translate(${dx}px, ${dy}px)` }
-        ];
-
-        if (piece.element.animate) {
-            const animation = piece.element.animate(keyframes, {
-                duration: duration,
-                easing: 'ease',
-                fill: 'none'  // Don't keep the final position
-            });
-
-            animation.onfinish = () => {
-                // Defensive: check if element still exists
-                if (!piece.element) {
-                    if (callback) callback();
-                    return;
-                }
-                // Reset all drag-related styles to let default CSS handle positioning
-                piece.element.style.position = '';
-                piece.element.style.left = '';
-                piece.element.style.top = '';
-                piece.element.style.transform = '';
-                piece.element.style.zIndex = '';
-                piece.element.style.transition = '';
-
-                if (callback) callback();
-            };
-        } else {
-            // Fallback for browsers without Web Animations API
-            piece.element.style.transition = `transform ${duration}ms ease`;
-            piece.element.style.transform = `translate(${dx}px, ${dy}px)`;
-
-            setTimeout(() => {
-                // Defensive: check if element still exists
-                if (!piece.element) {
-                    if (callback) callback();
-                    return;
-                }
-                // After animation, reset ALL positioning styles and let CSS handle centering
-                piece.element.style.position = 'relative';
-                piece.element.style.left = '0';
-                piece.element.style.top = '0';
-                piece.element.style.transform = 'translate(-50%, -50%)';
-                piece.element.style.zIndex = '20';
-                piece.element.style.transition = 'none';
-
-                if (callback) callback();
-            }, duration);
-        }
-    }
-
-    /**
-     * Handles square click events
-     * @param {Square} square - Clicked square
-     * @param {Function} onMove - Move callback
-     * @param {Function} onSelect - Select callback
-     * @param {Function} onDeselect - Deselect callback
-     * @param {boolean} [animate=true] - Whether to animate the move
-     * @param {boolean} [dragged=false] - Whether this was triggered by drag
-     * @returns {boolean} True if move was successful
-     */
-    onClick(square, onMove, onSelect, onDeselect, animate = true, dragged = false) {
-        // Always ensure we're not in dragging state during click operations
-        this.isDragging = false;
-        
-        // If we're animating, ignore the click to prevent state corruption
-        if (this.isAnimating) {
-            logger.debug('EventService.onClick: Ignoring click during animation');
+    press(square) {
+        const board = this.chessboard;
+        if (this.promotion) {
+            this.promotion.cancel();
             return false;
         }
-        
-        logger.debug('=== EventService.onClick START ===');
-        logger.debug('EventService.onClick: square =', square.id, 'clicked =', this.clicked?.id || 'none', 'isAnimating =', this.isAnimating);
-        logger.debug('EventService.onClick: Square piece =', square.piece ? `${square.piece.color}${square.piece.type}` : 'empty');
-        logger.debug('EventService.onClick: Clicked square piece =', this.clicked?.piece ? `${this.clicked.piece.color}${this.clicked.piece.type}` : (this.clicked ? 'empty' : 'none'));
-
-        let from = this.clicked;
-        let promotion = null;
-
-        // Handle promotion state
-        if (this.promoting) {
-            if (this.promoting === 'none') {
-                from = null;
-            } else {
-                promotion = this.promoting;
+        const from = this.clicked;
+        if (from === square) {
+            board._clearVisualState();
+            return false;
+        }
+        if (from) {
+            if (board._isPremove(from)) {
+                if (board._setPremove(from, square)) return false;
+            } else if (this._askPromotion(from, square)) {
+                return false;
+            } else if (board._onMove(from, square)) {
+                return true;
             }
+            board._clearVisualState();
+        }
+        if (this.moveService.canMove(square) || board._isPremove(square)) {
+            board.cancelPremove();
+            this.clicked = square;
+            board._select(square);
+        }
+        return false;
+    }
 
-            this.promoting = false;
+    _onHover(event, over) {
+        if (!this.config.hints || this.clicked || this._drag) return;
+        // From the piece to its own square is not a way out
+        if (event.relatedTarget?.nodeType === 1 && this._squareOf({ target: event.relatedTarget }) === this._squareOf(event)) return;
+        const square = this._squareOf(event);
+        if (!square) return;
+        if (over) this.chessboard._hintMoves(square);
+        else this.chessboard._clearHints();
+    }
+
+    // --- Drags ---
+
+    _onMouseDown(event) {
+        if (event.button === 2 && this.config.drawable) {
+            this._startPen(event);
+            return;
+        }
+        if (event.button) return;
+        if (this.config.drawable) this.chessboard._clearDrawing();
+        const square = this._squareOf(event);
+        if (!event.target.classList?.contains('piece') || !square) return;
+        // No selection of the page while the mouse moves
+        event.preventDefault();
+        if (!this._grab(square, event, SLIP.mouse)) return;
+        const { _drag: drag } = this;
+        this._track(document, 'mousemove', (e) => this._carry(drag, e));
+        this._track(window, 'mouseup', (e) => this._letGo(drag, e));
+    }
+
+    /** A finger or a pen. The mouse has its own events, which pages also send by themselves */
+    _onPointerDown(event) {
+        this._deaf = false;
+        if (event.pointerType === 'mouse' || !event.isPrimary) return;
+        const square = this._squareOf(event);
+        if (!square || !event.target.classList?.contains('piece') || !this._grab(square, event, SLIP.touch)) return;
+        const { _drag: drag } = this;
+        const mine = (handler) => (e) => e.pointerId === event.pointerId && handler(e);
+        this._track(document, 'pointermove', mine((e) => this._carry(drag, e)));
+        this._track(window, 'pointerup', mine((e) => this._letGo(drag, e)));
+        this._track(window, 'pointercancel', mine(() => this._giveUp(drag)));
+    }
+
+    /** Listens for as long as this drag lasts */
+    _track(target, type, handler) {
+        target.addEventListener(type, handler);
+        this._drag.stop.push(() => target.removeEventListener(type, handler));
+    }
+
+    _grab(square, { clientX, clientY }, slip) {
+        if (!this.config.draggable || this._drag || this.promotion || !square.piece) return false;
+        if (!this.moveService.canMove(square) && !this.chessboard._isPremove(square)) return false;
+        this._drag = { square, piece: square.piece, x: clientX, y: clientY, slip, on: false, over: null, stop: [] };
+        return true;
+    }
+
+    _carry(drag, { clientX, clientY }) {
+        if (this._drag !== drag) return;
+        const { square, piece } = drag;
+        // The position changed under the hand
+        if (!piece.element || square.piece !== piece) {
+            this._giveUp(drag);
+            return;
+        }
+        if (!drag.on) {
+            if (Math.abs(clientX - drag.x) <= drag.slip && Math.abs(clientY - drag.y) <= drag.slip) return;
+            if (!this._lift(drag)) return;
+        }
+
+        // From where the square is now: the page may have scrolled
+        const home = square.element.getBoundingClientRect();
+        drag.offset = { x: clientX - home.left - home.width / 2, y: clientY - home.top - home.height / 2 };
+        piece.element.style.transform = `translate(${drag.offset.x}px, ${drag.offset.y}px)`;
+
+        const board = this.boardService.element;
+        const frame = board.getBoundingClientRect();
+        const id = this.coordinateService.pixelToSquareID(clientX - frame.left, clientY - frame.top, board);
+        const over = id ? this.boardService.getSquare(id) : null;
+        this.config.onDragMove(square, over, piece);
+        if (over !== drag.over) {
+            drag.over?.dehighlight();
+            over?.highlight();
+            drag.over = over;
+        }
+    }
+
+    /** The piece leaves its square, if the page agrees */
+    _lift(drag) {
+        const { square, piece } = drag;
+        const board = this.chessboard;
+        if (this.config.onDragStart(square, piece) === false) {
+            this._stop(drag);
+            board._clearVisualState();
+            return false;
+        }
+        drag.on = true;
+        board._clearVisualState();
+        board.cancelPremove();
+        board._select(square);
+        piece.element.getAnimations?.().forEach((animation) => animation.cancel());
+        piece.element.classList.add('dragging');
+        return true;
+    }
+
+    _letGo(drag) {
+        if (this._drag !== drag) return;
+        const { square: from, over: to, piece } = drag;
+        this._stop(drag);
+        if (!drag.on) return;
+        this._deafen();
+
+        const board = this.chessboard;
+        const settle = () => {
+            if (!piece.element) return;
+            piece.element.classList.remove('dragging');
+            piece.element.style.transform = '';
+        };
+        const back = () => {
+            settle();
+            board._clearVisualState();
+            board._onSnapback(from, piece, drag.offset);
+        };
+
+        const answer = this.config.onDrop(from, to, piece);
+        if (from.piece !== piece) {
+            // The page has already made something else of it
+            settle();
+            board._clearVisualState();
+        } else if (!to && (this.config.dropOffBoard === 'trash' || answer === 'trash')) {
+            settle();
+            board._clearVisualState();
+            board._onRemove(from);
+        } else if (!to || to === from) {
+            back();
+        } else if (board._isPremove(from)) {
+            settle();
+            board._clearVisualState();
+            if (!board._setPremove(from, to)) board._onSnapback(from, piece, drag.offset);
+        } else if (this.moveService.requiresPromotion(new Move$1(from, to))) {
+            settle();
+            this._askPromotion(from, to, () => board._onSnapback(from, piece, { x: 0, y: 0 }));
+        } else {
+            settle();
+            if (!board._onMove(from, to, null, true, true)) back();
+        }
+    }
+
+    /** The drag ends with nothing done */
+    _giveUp(drag) {
+        if (this._drag !== drag) return;
+        const { square, piece } = drag;
+        this._stop(drag);
+        if (!drag.on) return;
+        this._deafen();
+        if (piece.element) {
+            piece.element.classList.remove('dragging');
+            piece.element.style.transform = '';
+        }
+        this.chessboard._clearVisualState();
+        if (square.piece === piece) this.chessboard._onSnapback(square, piece, drag.offset);
+    }
+
+    _stop(drag) {
+        drag.stop.forEach((stop) => stop());
+        drag.over?.dehighlight();
+        this._drag = null;
+    }
+
+    /** The click that may follow a drag is not one. It comes at once, or not at all */
+    _deafen() {
+        this._deaf = true;
+        setTimeout(() => { this._deaf = false; }, 0);
+    }
+
+    // --- Arrows, with the right button ---
+
+    _startPen(event) {
+        const from = this._squareOf(event);
+        if (!from || this._pen) return;
+        event.preventDefault();
+        const { shapeService, boardService } = this.chessboard;
+        const color = penColor(event);
+        let to = from;
+        const board = boardService.element;
+        const follow = ({ clientX, clientY }) => {
+            const frame = board.getBoundingClientRect();
+            const id = this.coordinateService.pixelToSquareID(clientX - frame.left, clientY - frame.top, board);
+            const over = id ? boardService.getSquare(id) : null;
+            if (over === to) return;
+            to = over;
+            shapeService.draw(to ? { from: from.id, to: to.id, color } : undefined);
+        };
+        const stop = () => {
+            document.removeEventListener('mousemove', follow);
+            window.removeEventListener('mouseup', end);
+            this._pen = null;
+        };
+        const end = () => {
+            stop();
+            shapeService.draw();
+            if (!to) return;
+            shapeService.toggle(to === from ? { from: from.id, color } : { from: from.id, to: to.id, color });
+            this.config.onShapes(shapeService.get());
+        };
+        this._pen = { stop };
+        document.addEventListener('mousemove', follow);
+        window.addEventListener('mouseup', end);
+        shapeService.draw({ from: from.id, color });
+    }
+
+    // --- Keys ---
+
+    _onFocus(event) {
+        const square = this._squareOf(event);
+        if (square) this.chessboard.accessibilityService.moveTo(square);
+    }
+
+    _onKeyDown(event) {
+        const { accessibilityService: access } = this.chessboard;
+        const square = this._squareOf(event);
+        if (!square || !access.at || event.defaultPrevented) return;
+
+        if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            if (event.repeat) return;
+            this._pressByKey(square);
+        } else if (event.key === 'Escape') {
+            if (this.promotion) this.promotion.cancel();
+            else if (this.clicked) this.chessboard._clearVisualState();
+            else if (!this.chessboard.cancelPremove()) return;
+            event.preventDefault();
+        } else {
+            const to = access.destination(event);
+            if (!to) return;
+            event.preventDefault();
+            access.moveTo(to, true);
+        }
+    }
+
+    _pressByKey(square) {
+        const { accessibilityService: access } = this.chessboard;
+        if (this.promotion) {
+            const kind = this.promotion.choices[square.id];
+            if (kind) this.promotion.choose(kind);
+            else this.promotion.cancel();
+            return;
+        }
+        const from = this.clicked;
+        const played = this.press(square);
+        if (from && from !== square && !played && !this.clicked && !this.promotion && !this.chessboard.getPremove()) {
+            access.say(access.labels.illegal);
+        } else if (this.clicked === square) {
+            const targets = this.boardService.list().filter((one) => one.hasHint()).map(({ id }) => id);
+            access.say(`${square.element.getAttribute('aria-label')}. ${access.labels.targets(targets)}`);
+        } else if (this.promotion) {
+            access.say(access.labels.promotion);
+        }
+    }
+
+    // --- Promotion ---
+
+    /**
+     * Asks which piece a pawn becomes, if that is what this move does
+     * @param {Square} from
+     * @param {Square} to
+     * @param {Function} [onCancel]
+     * @returns {boolean} It was asked
+     */
+    _askPromotion(from, to, onCancel) {
+        const move = new Move$1(from, to);
+        if (!this.moveService.requiresPromotion(move)) return false;
+        const board = this.chessboard;
+        const close = () => {
+            this.promotion = null;
             this.boardService.applyToAllSquares('removePromotion');
             this.boardService.applyToAllSquares('removeCover');
-        }
-
-        // No source square selected
-        if (!from) {
-            logger.debug('EventService.onClick: No source square, checking if can move:', square.id);
-            if (this.moveService.canMove(square)) {
-                logger.debug('EventService.onClick: Can move! Setting clicked to:', square.id);
-                this.clicked = square;
-                if (this.config.clickable) {
-                    // Ensure visual selection happens after state is set
-                    onSelect(square);
-                    logger.debug('EventService.onClick: Square selected visually:', square.id);
-                }
-                logger.debug('EventService.onClick: After setting, clicked =', this.clicked?.id || 'none');
-                return false;
-            } else {
-                logger.debug('EventService.onClick: Cannot move square:', square.id);
-                return false;
+        };
+        const cancel = () => {
+            close();
+            board._clearVisualState();
+            onCancel?.();
+        };
+        const choose = (kind) => {
+            close();
+            if (!board._onMove(from, to, kind)) {
+                board._clearVisualState();
+                onCancel?.();
             }
-        }
-
-        logger.debug('EventService.onClick: We have a source square:', from.id, 'target:', square.id);
-
-        // Clicking same square - deselect
-        if (this.clicked === square) {
-            onDeselect(square);
-            this.clicked = null;
-            return false;
-        }
-
-        // Check if move requires promotion
-        if (!promotion && this.moveService.requiresPromotion(new Move$1(from, square))) {
-            logger.debug('Move requires promotion:', from.id, '->', square.id);
-
-            // Set up promotion UI
-            this.moveService.setupPromotion(
-                new Move$1(from, square),
-                this.boardService.squares,
-                (selectedPromotion) => {
-                    logger.debug('Promotion selected:', selectedPromotion);
-
-                    // Clear promotion UI first
-                    this.boardService.applyToAllSquares('removePromotion');
-                    this.boardService.applyToAllSquares('removeCover');
-
-                    // Execute the move with promotion
-                    const moveResult = onMove(from, square, selectedPromotion, animate);
-
-                    if (moveResult) {
-                        // After a successful promotion move, we need to replace the piece
-                        // after the drop animation completes
-                        this._schedulePromotionPieceReplacement(square, selectedPromotion);
-
-                        onDeselect(from);
-                        this.clicked = null;
-                    }
-                },
-                () => {
-                    logger.debug('Promotion cancelled');
-
-                    // Clear promotion UI on cancel
-                    this.boardService.applyToAllSquares('removePromotion');
-                    this.boardService.applyToAllSquares('removeCover');
-
-                    onDeselect(from);
-                    this.clicked = null;
-                }
-            );
-            return false;
-        }
-
-        // Attempt to make move
-        logger.debug('EventService.onClick: Attempting move from', from.id, 'to', square.id);
-        logger.debug('EventService.onClick: Current game state before move attempt');
-        const moveResult = onMove(from, square, promotion, animate);
-
-        if (moveResult) {
-            // Move successful
-            logger.debug('EventService.onClick: Move successful');
-            onDeselect(from);
-            this.clicked = null;
-            logger.debug('=== EventService.onClick END (move successful) ===');
-            return true;
-        } else {
-            // Move failed - deselect current and try to select new piece
-            logger.debug('EventService.onClick: Move failed from', from.id, 'to', square.id, '- resetting state');
-            
-            // Always deselect the current piece first
-            onDeselect(from);
-            this.clicked = null;
-            this.isDragging = false;
-            
-            // Clear move-related visual states but preserve highlights
-            this.boardService.applyToAllSquares('removeHint');
-            
-            // Now check if the target square has a piece we can move and select it
-            if (this.moveService.canMove(square)) {
-                logger.debug('EventService.onClick: Can select new piece at', square.id);
-                
-                this.clicked = square;
-                if (this.config.clickable) {
-                    onSelect(square);
-                    logger.debug('EventService.onClick: New piece selected visually:', square.id);
-                }
-                logger.debug('EventService.onClick: New piece selected at', square.id);
-            } else {
-                logger.debug('EventService.onClick: Cannot select piece at', square.id, '- staying deselected');
-            }
-            
-            logger.debug('=== EventService.onClick END (move failed) ===');
-            return false;
-        }
+        };
+        const choices = this.moveService.setupPromotion(move, this.boardService.squares, choose, cancel);
+        this.promotion = { from, to, choices, choose, cancel, close };
+        board._clearHints();
+        board.accessibilityService.refresh();
+        return true;
     }
 
-    /**
-     * Schedules piece replacement after promotion animation
-     * @private
-     * @param {Square} square - Target square
-     * @param {string} promotionPiece - Piece to promote to
-     */
-    _schedulePromotionPieceReplacement(square, promotionPiece) {
-        // Mark that we're doing a promotion to prevent interference
-        this.chessboard._isPromoting = true;
+    /** The question makes no sense any more: the position is another */
+    closePromotion() { this.promotion?.close(); }
 
-        // Use a more robust approach: poll for the piece to be present
-        this._waitForPieceAndReplace(square, promotionPiece, 0);
-    }
+    // --- The rest ---
 
-    /**
-     * Waits for piece to be present and then replaces it
-     * @private
-     * @param {Square} square - Target square
-     * @param {string} promotionPiece - Piece to promote to
-     * @param {number} attempt - Current attempt number
-     */
-    _waitForPieceAndReplace(square, promotionPiece, attempt) {
-        const maxAttempts = 20; // Maximum 1 second of waiting (20 * 50ms)
-        const targetSquare = this.boardService.getSquare(square.id);
+    setClicked(square) { this.clicked = square; }
 
-        if (!targetSquare) {
-            logger.warn('Target square not found:', square.id);
-            this.chessboard._isPromoting = false;
-            return;
-        }
+    getClicked() { return this.clicked; }
 
-        // Check if piece is present and ready
-        if (targetSquare.piece && targetSquare.piece.element) {
-            logger.debug('Piece found on', square.id, 'after', attempt, 'attempts');
-            this._replacePromotionPiece(square, promotionPiece);
-
-            // Allow normal updates again after transformation
-            setTimeout(() => {
-                this.chessboard._isPromoting = false;
-                logger.debug('Promotion protection ended');
-                // Force a board update to ensure everything is correctly synchronized
-                this.chessboard._updateBoardPieces(false);
-            }, 400); // Wait for transformation animation to complete
-
-            return;
-        }
-
-        // If piece not found and we haven't exceeded max attempts, try again
-        if (attempt < maxAttempts) {
-            setTimeout(() => {
-                this._waitForPieceAndReplace(square, promotionPiece, attempt + 1);
-            }, 50);
-        } else {
-            logger.warn('Failed to find piece for promotion after', maxAttempts, 'attempts');
-            this.chessboard._isPromoting = false;
-
-            // Force a board update to recover from the failed promotion
-            this.chessboard._updateBoardPieces(false);
-        }
-    }
-
-    /**
-     * Replaces the piece on the square with the promotion piece
-     * @private
-     * @param {Square} square - Target square
-     * @param {string} promotionPiece - Piece to promote to
-     */
-    _replacePromotionPiece(square, promotionPiece) {
-        logger.debug('Replacing piece on', square.id, 'with', promotionPiece);
-
-        // Get the target square from the board service
-        const targetSquare = this.boardService.getSquare(square.id);
-        if (!targetSquare) {
-            logger.debug('Target square not found:', square.id);
-            return;
-        }
-
-        // Get the game state to determine the correct piece color
-        const gameState = this.chessboard.positionService.getGame();
-        const gamePiece = gameState.get(targetSquare.id);
-
-        if (!gamePiece) {
-            logger.debug('No piece found in game state for', targetSquare.id);
-            return;
-        }
-
-        // Get the current piece on the square
-        const currentPiece = targetSquare.piece;
-
-        if (!currentPiece) {
-            logger.warn('No piece found on target square for promotion');
-
-            // Try to recover by creating a new piece
-            const pieceId = promotionPiece + gamePiece.color;
-            const piecePath = this.chessboard.pieceService.getPiecePath(pieceId);
-
-            const newPiece = new Piece(
-                gamePiece.color,
-                promotionPiece,
-                piecePath
-            );
-
-            // Place the new piece on the square
-            targetSquare.putPiece(newPiece);
-
-            // Set up drag functionality
-            const dragFunction = this.chessboard._createDragFunction.bind(this.chessboard);
-            newPiece.setDrag(dragFunction(targetSquare, newPiece));
-
-            logger.debug('Created new promotion piece:', pieceId, 'on', targetSquare.id);
-            return;
-        }
-
-        // Create the piece ID and get the path
-        const pieceId = promotionPiece + gamePiece.color;
-        const piecePath = this.chessboard.pieceService.getPiecePath(pieceId);
-
-        logger.debug('Transforming piece to:', pieceId, 'with path:', piecePath);
-
-        // Use the new smooth transformation animation
-        currentPiece.transformTo(
-            promotionPiece,
-            piecePath,
-            300, // Duration of the transformation animation
-            () => {
-                // After transformation, set up drag functionality
-                const dragFunction = this.chessboard._createDragFunction.bind(this.chessboard);
-                currentPiece.setDrag(dragFunction(targetSquare, currentPiece));
-
-                // Ensure hints are properly updated after promotion
-                if (this.config.hints && this.chessboard.moveService) {
-                    setTimeout(() => {
-                        this.chessboard.moveService.clearCache();
-                    }, 100);
-                }
-
-                logger.debug('Successfully transformed piece on', targetSquare.id, 'to', pieceId);
-            }
-        );
-    }
-
-    /**
-     * Sets the clicked square
-     * @param {Square|null} square - Square to set as clicked
-     */
-    setClicked(square) {
-        this.clicked = square;
-    }
-
-    /**
-     * Gets the currently clicked square
-     * @returns {Square|null} Currently clicked square
-     */
-    getClicked() {
-        return this.clicked;
-    }
-
-    /**
-     * Sets the promotion state
-     * @param {string|boolean} promotion - Promotion piece type or false
-     */
-    setPromoting(promotion) {
-        this.promoting = promotion;
-    }
-
-    /**
-     * Gets the promotion state
-     * @returns {string|boolean} Current promotion state
-     */
-    getPromoting() {
-        return this.promoting;
-    }
-
-    /**
-     * Sets the animation state
-     * @param {boolean} isAnimating - Whether animations are in progress
-     */
-    setAnimating(isAnimating) {
-        this.isAnimating = isAnimating;
-    }
-
-    /**
-     * Gets the animation state
-     * @returns {boolean} Whether animations are in progress
-     */
-    getAnimating() {
-        return this.isAnimating;
-    }
-
-    /**
-     * Removes all existing event listeners
-     */
     removeListeners() {
-        this.eventListeners.forEach((listeners, squareId) => {
-            listeners.forEach(({ element, type, handler }) => {
-                element.removeEventListener(type, handler);
-            });
-        });
-
-        this.eventListeners.clear();
+        this._listeners.forEach((stop) => stop());
+        this._listeners = [];
     }
 
-    /**
-     * Removes all event listeners
-     */
-    removeAllListeners() {
-        this.eventListeners.forEach((listeners, squareId) => {
-            listeners.forEach(({ element, type, handler }) => {
-                element.removeEventListener(type, handler);
-            });
-        });
+    removeAllListeners() { this.removeListeners(); }
 
-        this.eventListeners.clear();
-    }
-
-    /**
-     * Cleans up resources
-     */
     destroy() {
-        this.removeAllListeners();
+        this.removeListeners();
+        if (this._drag) this._stop(this._drag);
+        this._pen?.stop();
         this.clicked = null;
-        this.promoting = false;
-        this.isAnimating = false;
-        this.isDragging = false;
+        this.promotion = null;
     }
 }
 
@@ -5200,15 +3215,6 @@ class MoveService {
         this.positionService = positionService;
         this._movesCache = new Map();
         this._cacheTimeout = null;
-        
-        // Add debouncing for promotion checks to prevent duplicates
-        this._lastPromotionCheck = null;
-        this._lastPromotionResult = null;
-        this._promotionCheckTimeout = null;
-        
-        // Track recently processed moves to prevent duplicates
-        this._recentMoves = new Set();
-        this._recentMovesTimeout = null;
     }
 
     /**
@@ -5382,259 +3388,80 @@ class MoveService {
     }
 
     /**
-     * Checks if a move requires promotion
+     * Checks if a move needs to know what a pawn becomes
      * @param {Move} move - Move to check
      * @returns {boolean} True if promotion is required
      */
     requiresPromotion(move) {
-        const moveKey = `${move.from.id}->${move.to.id}`;
-
-        // Track recently processed moves - return cached result for duplicates
-        const now = Date.now();
-        if (this._recentMoves.has(moveKey) &&
-            this._lastPromotionCheck === moveKey &&
-            this._lastPromotionResult !== null) {
-            return this._lastPromotionResult;
-        }
-
-        // Debounce identical promotion checks within 100ms
-        if (this._lastPromotionCheck === moveKey &&
-            this._lastPromotionResult !== null &&
-            now - this._lastPromotionTime < 100) {
-            return this._lastPromotionResult;
-        }
-        
-        // Add to recent moves set
-        this._recentMoves.add(moveKey);
-        
-        const result = this._doRequiresPromotion(move);
-        
-        // Cache the result
-        this._lastPromotionCheck = moveKey;
-        this._lastPromotionResult = result;
-        this._lastPromotionTime = now;
-        
-        // Clear caches after delays
-        if (this._promotionCheckTimeout) {
-            clearTimeout(this._promotionCheckTimeout);
-        }
-        this._promotionCheckTimeout = setTimeout(() => {
-            this._lastPromotionCheck = null;
-            this._lastPromotionResult = null;
-        }, 500);
-        
-        if (this._recentMovesTimeout) {
-            clearTimeout(this._recentMovesTimeout);
-        }
-        this._recentMovesTimeout = setTimeout(() => {
-            this._recentMoves.clear();
-        }, 1000); // Clear recent moves after 1 second
-        
-        return result;
+        if (!this.config.onlyLegalMoves || !move.from.piece || move.from.piece.type !== 'p') return false;
+        if (move.to.row !== 1 && move.to.row !== 8) return false;
+        return this.getCachedLegalMoves(move.from).some(({ to, promotion }) => to === move.to.id && promotion);
     }
 
     /**
-     * Internal promotion check logic
-     * @private
-     * @param {Move} move - Move to check
-     * @returns {boolean} True if promotion is required
-     */
-    _doRequiresPromotion(move) {
-        if (!this.config.onlyLegalMoves) {
-            return false;
-        }
-
-        const game = this.positionService.getGame();
-        if (!game) {
-            return false;
-        }
-
-        const piece = game.get(move.from.id);
-        if (!piece || piece.type !== 'p') {
-            return false;
-        }
-
-        const targetRank = move.to.row;
-        if (targetRank !== 1 && targetRank !== 8) {
-            return false;
-        }
-
-        // Validate pawn move
-        if (!this._isPawnMoveValid(move.from, move.to, piece.color)) {
-            return false;
-        }
-
-        // Check if it's a legal move
-        const legalMoves = game.moves({ square: move.from.id, verbose: true });
-        const matchingMove = legalMoves.find(m => m.to === move.to.id);
-
-        if (!matchingMove) {
-            return false;
-        }
-
-        // Promotion is required if move has promotion flag or reaches promotion rank
-        return matchingMove.flags.includes('p') ||
-               (piece.color === 'w' && targetRank === 8) ||
-               (piece.color === 'b' && targetRank === 1);
-    }
-
-    /**
-     * Validates if a pawn move is theoretically possible
-     * @private
-     * @param {Square} from - Source square
-     * @param {Square} to - Target square
-     * @param {string} color - Pawn color ('w' or 'b')
-     * @returns {boolean} True if the move is valid for a pawn
-     */
-    _isPawnMoveValid(from, to, color) {
-        const fromRank = from.row;
-        const toRank = to.row;
-        const fromFile = from.col;
-        const toFile = to.col;
-
-        const direction = color === 'w' ? 1 : -1;
-        const rankDiff = toRank - fromRank;
-        const fileDiff = Math.abs(toFile - fromFile);
-
-        // Pawn can only move forward
-        if (rankDiff * direction <= 0) {
-            return false;
-        }
-
-        // Pawn can only move 1-2 ranks
-        if (Math.abs(rankDiff) > 2) {
-            return false;
-        }
-
-        // If moving 2 ranks, must be from starting position
-        if (Math.abs(rankDiff) === 2) {
-            const startingRank = color === 'w' ? 2 : 7;
-            if (fromRank !== startingRank) {
-                return false;
-            }
-        }
-
-        // Pawn can only move to adjacent files or same file
-        if (fileDiff > 1) {
-            return false;
-        }
-
-        return true;
-    }
-
-    /**
-     * Handles promotion UI setup
+     * Lays the four pieces a pawn can become over the squares, and a cover over the others
      * @param {Move} move - Move requiring promotion
      * @param {Object} squares - All board squares
-     * @param {Function} onPromotionSelect - Callback when promotion piece is selected
-     * @param {Function} onPromotionCancel - Callback when promotion is cancelled
-     * @returns {boolean} True if promotion UI was set up
+     * @param {Function} onSelect - Called with the type of the piece
+     * @param {Function} onCancel - Called when another square is pressed
+     * @returns {Object.<string, string>|false} Which piece is on which square
      */
-    setupPromotion(move, squares, onPromotionSelect, onPromotionCancel) {
+    setupPromotion(move, squares, onSelect, onCancel) {
         if (!this.requiresPromotion(move)) return false;
-        
-        // Check if position service and game are available
-        if (!this.positionService || !this.positionService.getGame()) {
-            return false;
-        }
-        
-        const game = this.positionService.getGame();
-        const piece = game.get(move.from.id);
-        const targetSquare = move.to;
-        
-        // Clear any existing promotion UI
-        Object.values(squares).forEach(square => {
-            square.removePromotion();
-            square.removeCover();
-        });
-        
-        // Always show promotion choices in a column
-        this._showPromotionInColumn(targetSquare, piece, squares, onPromotionSelect, onPromotionCancel);
-        
-        return true;
-    }
-    
-    /**
-     * Shows promotion choices in a column
-     * @private
-     */
-    _showPromotionInColumn(targetSquare, piece, squares, onPromotionSelect, onPromotionCancel) {
-        // Set up promotion choices starting from border row
-        PROMOTION_PIECES.forEach((pieceType, index) => {
-            const choiceSquare = this._findPromotionSquare(targetSquare, index, squares);
 
-            if (choiceSquare) {
-                const pieceId = pieceType + piece.color;
-                const piecePath = this._getPiecePathForPromotion(pieceId);
-
-                choiceSquare.putPromotion(piecePath, () => {
-                    onPromotionSelect(pieceType);
-                });
-            }
-        });
-        
-        // Set up cover squares (for cancellation)
-        Object.values(squares).forEach(square => {
-            if (!square.hasPromotion()) {
-                square.putCover(() => {
-                    onPromotionCancel();
-                });
-            }
-        });
-        
-        return true;
-    }
-
-    /**
-     * Finds the appropriate square for a promotion piece
-     * @private
-     * @param {Square} targetSquare - Target square of the promotion move
-     * @param {number} distance - Distance from target square
-     * @param {Object} squares - All board squares
-     * @returns {Square|null} Square for promotion piece or null
-     */
-    _findPromotionSquare(targetSquare, index, squares) {
-        const col = targetSquare.col;
-        const baseRow = targetSquare.row;
-
-        // Calculate row based on index and promotion direction
-        let row;
-        if (baseRow === 8) {
-            row = 8 - index;
-        } else if (baseRow === 1) {
-            row = 1 + index;
-        } else {
-            return null;
-        }
-
-        if (row < 1 || row > 8) {
-            return null;
-        }
-
-        // Find square by row/col
-        for (const square of Object.values(squares)) {
-            if (square.col === col && square.row === row) {
-                return square;
-            }
-        }
-
-        return null;
-    }
-
-    /**
-     * Gets piece path for promotion UI
-     * @private
-     * @param {string} pieceId - Piece identifier
-     * @returns {string} Path to piece asset
-     */
-    _getPiecePathForPromotion(pieceId) {
         const { piecesPath } = this.config;
-        
-        if (typeof piecesPath === 'string') {
-            return `${piecesPath}/${pieceId}.svg`;
+        const { color } = move.from.piece;
+        const file = move.to.id[0];
+        const choices = {};
+        PROMOTION_PIECES.forEach((kind, i) => {
+            const id = file + (move.to.row === 8 ? 8 - i : 1 + i);
+            const piece = kind + color;
+            const path = typeof piecesPath === 'function' ? piecesPath(piece)
+                : typeof piecesPath === 'string' ? `${piecesPath}/${piece}.svg` : piecesPath[piece];
+            choices[id] = kind;
+            squares[id].putPromotion(path, () => onSelect(kind));
+        });
+        Object.values(squares).forEach((square) => {
+            if (!choices[square.id]) square.putCover(onCancel);
+        });
+        return choices;
+    }
+
+    /**
+     * Where a piece could go if it were its turn and the others were out of the way. What it can really do is known
+     * only when the other side has moved
+     * @param {Square} square - Square of the piece
+     * @returns {string[]}
+     */
+    premoves(square) {
+        const { type, color } = square.piece;
+        const forward = color === 'w' ? 1 : -1;
+        const home = color === 'w' ? 1 : 8;
+        const rights = type === 'k' && square.id === `e${home}` ? this.positionService.getGame().getCastlingRights(color) : {};
+        const reaches = (row, col) => {
+            const up = row - square.row;
+            const right = col - square.col;
+            const [far, near] = [Math.max(Math.abs(up), Math.abs(right)), Math.min(Math.abs(up), Math.abs(right))];
+            const straight = near === 0;
+            const slanted = near === far;
+            switch (type) {
+                case 'p':
+                    return (up === forward && Math.abs(right) <= 1)
+                        || (up === 2 * forward && right === 0 && square.row === home + forward);
+                case 'n': return far === 2 && near === 1;
+                case 'b': return slanted;
+                case 'r': return straight;
+                case 'q': return straight || slanted;
+                default: return far === 1 || (up === 0 && ((right === 2 && rights.k) || (right === -2 && rights.q)));
+            }
+        };
+        const found = [];
+        for (let row = 1; row <= 8; row++) {
+            for (let col = 1; col <= 8; col++) {
+                if ((row !== square.row || col !== square.col) && reaches(row, col)) found.push('abcdefgh'[col - 1] + row);
+            }
         }
-        
-        return typeof piecesPath === 'function' ? piecesPath(pieceId) : piecesPath[pieceId];
+        return found;
     }
 
     /**
@@ -5760,331 +3587,400 @@ class MoveService {
 }
 
 /**
- * Service for managing chess pieces and their operations
+ * How the pieces move, as keyframes.
+ *
+ * A piece is put on its square first and the movement is only drawn: each set of frames starts away from the
+ * square and ends on it. So the page is right at any moment, and a movement can be cut short with no repair.
+ * @module utils/motion
+ */
+
+const DECELERATE = 'cubic-bezier(0.33, 1, 0.68, 1)';
+const ACCELERATE = 'cubic-bezier(0.32, 0, 0.67, 0)';
+const SPRING = 'cubic-bezier(0.34, 1.56, 0.64, 1)';
+
+const EASINGS = {
+    ease: DECELERATE,
+    linear: 'linear',
+    'ease-in': ACCELERATE,
+    'ease-out': DECELERATE,
+    'ease-in-out': 'cubic-bezier(0.65, 0, 0.35, 1)'
+};
+
+/** Slow at both ends, for the curves whose height is in the frames */
+const smooth = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+
+function curve(dx, dy, steps, height, scale) {
+    return Array.from({ length: steps + 1 }, (_, i) => {
+        const t = i / steps;
+        const left = 1 - smooth(t);
+        return { transform: `translate(${dx * left}px, ${dy * left - height(t)}px) scale(${1 + scale(t)})` };
+    });
+}
+
+/**
+ * The way to a square
+ * @param {string} style - slide, arc, hop, fade
+ * @param {number} dx - Where the piece comes from, in pixels to the right of its square
+ * @param {number} dy - The same, downwards
+ * @param {{ easing: string, arcHeight: number }} options
+ * @returns {{ frames: Object[], easing: string }}
+ */
+function travel(style, dx, dy, { easing = 'ease', arcHeight = 0.3 } = {}) {
+    const from = `translate(${dx}px, ${dy}px)`;
+    const lift = Math.hypot(dx, dy) * arcHeight;
+    switch (style) {
+        case 'arc':
+            return { frames: curve(dx, dy, 10, (t) => lift * 4 * t * (1 - t), () => 0), easing: 'linear' };
+        case 'hop':
+            return {
+                frames: curve(dx, dy, 12, (t) => lift * 1.2 * Math.sin(t * Math.PI), (t) => 0.03 * Math.sin(t * Math.PI)),
+                easing: DECELERATE
+            };
+        case 'fade':
+            return {
+                frames: [
+                    { transform: from, opacity: 1, offset: 0 },
+                    { transform: `${from} scale(0.95)`, opacity: 0, offset: 0.5 },
+                    { transform: 'scale(0.95)', opacity: 0, offset: 0.5 },
+                    { transform: 'none', opacity: 1, offset: 1 }
+                ],
+                easing: 'linear'
+            };
+        default:
+            return { frames: [{ transform: from }, { transform: 'none' }], easing: EASINGS[easing] || DECELERATE };
+    }
+}
+
+/** A piece that enters the board */
+const APPEAR = {
+    fade: { frames: [{ opacity: 0, transform: 'scale(0.95)' }, { opacity: 1, transform: 'none' }], easing: DECELERATE },
+    pulse: {
+        frames: [
+            { opacity: 0, transform: 'scale(0.6)', offset: 0 },
+            { opacity: 1, transform: 'scale(1.12)', offset: 0.3 },
+            { opacity: 1, transform: 'scale(0.92)', offset: 0.55 },
+            { opacity: 1, transform: 'scale(1.06)', offset: 0.8 },
+            { opacity: 1, transform: 'scale(1)', offset: 1 }
+        ],
+        easing: DECELERATE
+    },
+    pop: {
+        frames: [
+            { opacity: 0, transform: 'scale(0)', offset: 0 },
+            { opacity: 1, transform: 'scale(1.15)', offset: 0.6 },
+            { opacity: 1, transform: 'scale(1)', offset: 1 }
+        ],
+        easing: SPRING
+    },
+    drop: {
+        frames: [
+            { opacity: 0, transform: 'translateY(-15px) scale(0.95)', offset: 0 },
+            { opacity: 1, transform: 'translateY(3px) scale(1.02)', offset: 0.5 },
+            { opacity: 1, transform: 'translateY(-1px)', offset: 0.75 },
+            { opacity: 1, transform: 'none', offset: 1 }
+        ],
+        easing: DECELERATE
+    }
+};
+
+/** A piece that leaves it */
+const LEAVE = {
+    fade: { frames: [{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'scale(0.9)' }], easing: DECELERATE },
+    shrink: {
+        frames: [
+            { opacity: 1, transform: 'scale(1)', offset: 0 },
+            { opacity: 0.6, transform: 'scale(0.7)', offset: 0.6 },
+            { opacity: 0, transform: 'scale(0)', offset: 1 }
+        ],
+        easing: ACCELERATE
+    },
+    explode: {
+        frames: [
+            { opacity: 1, transform: 'scale(1)', offset: 0 },
+            { opacity: 0.5, transform: 'scale(1.15)', offset: 0.5 },
+            { opacity: 0, transform: 'scale(1.25)', offset: 1 }
+        ],
+        easing: DECELERATE
+    }
+};
+
+/** What a piece does once it has arrived */
+const LAND = {
+    bounce: {
+        frames: [{ transform: 'none' }, { transform: 'translateY(-5px)', offset: 0.4 }, { transform: 'none' }],
+        easing: DECELERATE
+    },
+    pulse: { frames: [{ transform: 'none' }, { transform: 'scale(1.08)' }, { transform: 'none' }], easing: SPRING },
+    settle: { frames: [{ transform: 'scale(1.02)' }, { transform: 'none' }], easing: DECELERATE }
+};
+
+/**
+ * Plays some frames on an element. Where there are none to play, in jsdom for one, nothing happens
+ * @param {HTMLElement} element
+ * @param {{ frames: Object[], easing: string }} motion
+ * @param {number} duration
+ * @param {number} [delay]
+ * @param {'backwards'|'both'} [fill] - 'both' for a piece that must stay out of sight at the end
+ * @returns {Animation|null}
+ */
+function play(element, motion, duration, delay = 0, fill = 'backwards') {
+    if (!motion || duration <= 0 || !element.animate) return null;
+    return element.animate(motion.frames, { duration, delay, easing: motion.easing, fill });
+}
+
+/** The visitor asked the system for less motion */
+function prefersStillness() {
+    return typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+/**
+ * The pieces on the page: their pictures, and the way from one position to the next
  * @module services/PieceService
  * @since 2.0.0
  */
 
 
-/**
- * Service responsible for piece management and operations
- * @class
- */
+/** One piece at a time, in "sequential" */
+const steps = (config) => (config.animationStyle === 'sequential' ? config.moveTime : config.simultaneousAnimationDelay);
+
 class PieceService {
     /**
-     * Creates a new PieceService instance
      * @param {ChessboardConfig} config - Board configuration
      */
     constructor(config) {
         this.config = config;
+        this._running = null;
+        this._landing = [];
     }
 
     /**
-     * Gets the path to a piece asset
-     * @param {string} piece - Piece identifier (e.g., 'wK', 'bP')
-     * @returns {string} Path to piece asset
-     * @throws {ValidationError} When piecesPath configuration is invalid
+     * The address of the picture of a piece
+     * @param {string} piece - Type and colour: "qw"
+     * @returns {string}
+     * @throws {ValidationError} When piecesPath is of no use
      */
     getPiecePath(piece) {
         const { piecesPath } = this.config;
-
-        if (typeof piecesPath === 'string') {
-            return `${piecesPath}/${piece}.svg`;
-        } else if (typeof piecesPath === 'object' && piecesPath !== null) {
-            return piecesPath[piece];
-        } else if (typeof piecesPath === 'function') {
-            return piecesPath(piece);
-        } else {
-            throw new ValidationError(ERROR_MESSAGES.invalid_piecesPath, 'piecesPath', piecesPath);
-        }
+        if (typeof piecesPath === 'string') return `${piecesPath}/${piece}.svg`;
+        if (typeof piecesPath === 'function') return piecesPath(piece);
+        if (piecesPath && typeof piecesPath === 'object') return piecesPath[piece];
+        throw new ValidationError(ERROR_MESSAGES.invalid_piecesPath, 'piecesPath', piecesPath);
     }
 
     /**
-     * Converts various piece formats to a Piece instance
-     * @param {string|Piece} piece - Piece in various formats
-     * @returns {Piece} Piece instance
-     * @throws {PieceError} When piece format is invalid
+     * Makes a piece from its name
+     * @param {string|Piece} piece - "qw" or "wq"
+     * @returns {Piece}
+     * @throws {PieceError} When it is not the name of a piece
      */
     convertPiece(piece) {
-        if (piece instanceof Piece) {
-            return piece;
-        }
-
+        if (piece instanceof Piece) return piece;
         if (typeof piece === 'string' && piece.length === 2) {
-            const [first, second] = piece.split('');
-            let type, color;
-
-            // Check format: [type][color] (e.g., 'pw')
-            if (PIECE_TYPES.includes(first.toLowerCase()) && PIECE_COLORS.includes(second)) {
-                type = first.toLowerCase();
-                color = second;
+            const [a, b] = piece.toLowerCase();
+            // "bb" is a bishop either way
+            const [type, color] = PIECE_TYPES.includes(a) && PIECE_COLORS.includes(b) ? [a, b] : [b, a];
+            if (PIECE_TYPES.includes(type) && PIECE_COLORS.includes(color)) {
+                return new Piece(color, type, this.getPiecePath(type + color));
             }
-            // Check format: [color][type] (e.g., 'wP')
-            else if (PIECE_COLORS.includes(first) && PIECE_TYPES.includes(second.toLowerCase())) {
-                color = first;
-                type = second.toLowerCase();
-            } else {
-                throw new PieceError(ERROR_MESSAGES.invalid_piece + piece, piece);
-            }
-
-            const piecePath = this.getPiecePath(type + color);
-            return new Piece(color, type, piecePath);
         }
-
         throw new PieceError(ERROR_MESSAGES.invalid_piece + piece, piece);
     }
 
     /**
-     * Adds a piece to a square with optional fade-in animation
-     * @param {Square} square - Target square
-     * @param {Piece} piece - Piece to add
-     * @param {boolean} [fade=true] - Whether to fade in the piece
-     * @param {Function} dragFunction - Function to handle drag events
-     * @param {Function} [callback] - Callback when animation completes
-     */
-    addPieceOnSquare(square, piece, fade = true, dragFunction, callback) {
-        square.putPiece(piece);
-
-        if (dragFunction) {
-            piece.setDrag(dragFunction(square, piece));
-        }
-
-        if (fade) {
-            const appearanceStyle = this.config.appearanceStyle || 'fade';
-            const duration = this.config.appearanceTime || this.config.fadeTime || 200;
-
-            if (duration > 0 && appearanceStyle !== 'instant') {
-                piece.appearAnimate(appearanceStyle, duration, () => {
-                    piece.visible();
-                    if (callback) callback();
-                });
-            } else {
-                piece.visible();
-                if (callback) callback();
-            }
-        } else {
-            piece.visible();
-            if (callback) callback();
-        }
-    }
-
-    /**
-     * Removes a piece from a square with configurable capture animation
-     * @param {Square} square - Source square
-     * @param {boolean} [animate=true] - Whether to animate the removal
-     * @param {Function} [callback] - Callback when animation completes
-     * @returns {Piece} The removed piece
-     * @throws {PieceError} When square has no piece to remove
-     */
-    removePieceFromSquare(square, animate = true, callback) {
-        square.check();
-
-        const piece = square.piece;
-        if (!piece) {
-            if (callback) callback();
-            return null;
-        }
-
-        // Always remove piece reference synchronously to prevent stale state
-        // when a new update starts before the animation completes
-        square.piece = null;
-
-        const captureStyle = this.config.captureStyle || 'fade';
-        const duration = this.config.captureTime || this.config.fadeTime || 200;
-
-        if (animate && duration > 0) {
-            // Animate visual element, then destroy
-            piece.captureAnimate(captureStyle, duration, () => {
-                piece.destroy();
-                if (callback) callback();
-            });
-        } else {
-            piece.destroy();
-            if (callback) callback();
-        }
-
-        return piece;
-    }
-
-    /**
-     * Moves a piece to a new position with animation
-     * @param {Piece} piece - Piece to move
-     * @param {Square} targetSquare - Target square
-     * @param {number} duration - Animation duration
-     * @param {Function} [callback] - Callback function when animation completes
-     */
-    movePiece(piece, targetSquare, duration, callback) {
-        if (!piece) {
-            console.warn('PieceService.movePiece: piece is null, skipping animation');
-            if (callback) callback();
-            return;
-        }
-
-        // Build movement options from config
-        const moveOptions = {
-            style: this.config.moveStyle || 'slide',
-            easing: this.config.moveEasing || this.config.moveAnimation || 'ease',
-            arcHeight: this.config.moveArcHeight || 0.3,
-            landingEffect: this.config.landingEffect || 'none',
-            landingDuration: this.config.landingDuration || 150
-        };
-
-        piece.translate(
-            targetSquare,
-            duration,
-            this._getTransitionTimingFunction(),
-            this.config.moveAnimation,
-            callback,
-            moveOptions
-        );
-    }
-
-    /**
-     * Handles piece translation with optional capture
-     * @param {Move} move - Move object containing from/to squares and piece
-     * @param {boolean} removeTarget - Whether to remove piece from target square
-     * @param {boolean} animate - Whether to animate the move
-     * @param {Function} [dragFunction] - Function to create drag handlers
-     * @param {Function} [callback] - Callback function when complete
-     */
-    translatePiece(move, removeTarget, animate, dragFunction = null, callback = null) {
-        if (!move.piece || !move.piece.element) {
-            console.warn('PieceService.translatePiece: move.piece or element is null, skipping translation');
-            if (callback) callback();
-            return;
-        }
-
-        if (removeTarget) {
-            // Deselect the captured piece before removing it
-            move.to.deselect();
-            this.removePieceFromSquare(move.to, false);
-        }
-
-        const changeSquareCallback = () => {
-            // If piece element was destroyed (e.g., by a newer update), skip
-            if (!move.piece.element || !move.piece.element.parentNode) {
-                if (callback) callback();
-                return;
-            }
-
-            // Check if piece still exists and is on the source square
-            if (move.from.piece === move.piece) {
-                move.from.removePiece(true); // Preserve the piece when moving
-            }
-
-            // Only put piece if destination square doesn't already have it
-            if (move.to.piece !== move.piece) {
-                move.to.putPiece(move.piece);
-
-                // Re-attach drag handler if provided
-                if (dragFunction && this.config.draggable && move.piece.element) {
-                    move.piece.setDrag(dragFunction(move.to, move.piece));
-                }
-            }
-
-            if (callback) callback();
-        };
-
-        // Check if piece is currently being dragged
-        const isDragging = move.piece.element.classList.contains('dragging');
-
-        if (isDragging) {
-            // If piece is being dragged, don't animate - just move it immediately
-            // The piece is already visually in the correct position from the drag
-            changeSquareCallback();
-        } else {
-            // Normal animation
-            const duration = animate ? this.config.moveTime : 0;
-            this.movePiece(move.piece, move.to, duration, changeSquareCallback);
-        }
-    }
-
-    /**
-     * Snaps a piece back to its original position
-     * @param {Square} square - Square containing the piece
-     * @param {boolean} [animate=true] - Whether to animate the snapback
-     */
-    snapbackPiece(square, animate = true) {
-        if (!square || !square.piece) {
-            return;
-        }
-        const piece = square.piece;
-        const duration = animate ? this.config.snapbackTime : 0;
-        piece.translate(
-            square,
-            duration,
-            this._getTransitionTimingFunction(),
-            this.config.snapbackAnimation
-        );
-    }
-
-    /**
-     * Centers a piece in its square with animation (after successful drop)
-     * @param {Square} square - Square containing the piece to center
-     * @param {boolean} animate - Whether to animate the centering
-     */
-    centerPiece(square, animate = true) {
-        if (!square || !square.piece) {
-            return;
-        }
-        const piece = square.piece;
-        const duration = animate ? this.config.dropCenterTime : 0;
-        piece.translate(
-            square,
-            duration,
-            this._getTransitionTimingFunction(),
-            this.config.dropCenterAnimation,
-            () => {
-                // After animation, reset all drag-related styles
-                if (!piece.element) return;
-                piece.element.style.position = '';
-                piece.element.style.left = '';
-                piece.element.style.top = '';
-                piece.element.style.transform = '';
-                piece.element.style.zIndex = '';
-                // Remove inline dimensions set during drag
-                piece.element.style.width = '';
-                piece.element.style.height = '';
-                // Remove dragging class
-                piece.element.classList.remove('dragging');
-                
-                // Clean up drag optimizations that might interfere with click
-                DragOptimizations.cleanupAfterDrag(piece.element);
-            }
-        );
-    }
-
-    /**
-     * Gets the transition timing function for animations
+     * What has to change for the squares to show a position
      * @private
-     * @returns {Function} Timing function
+     * @param {Square[]} squares
+     * @param {function(string): string|null} wanted - The piece a square must have, as "wq"
+     * @param {{ from: string, to: string }} [lead] - The move that was played, when it was one
      */
-    _getTransitionTimingFunction() {
-        return (elapsed, duration, type = 'ease') => {
-            const x = elapsed / duration;
+    _changes(squares, wanted, lead) {
+        const here = [];
+        const missing = [];
+        for (const square of squares) {
+            const has = square.piece ? square.piece.color + square.piece.type : null;
+            const want = wanted(square.id);
+            if (has === want) continue;
+            if (has) here.push({ square, key: has });
+            if (want) missing.push({ square, key: want });
+        }
 
-            switch (type) {
-                case 'linear':
-                    return x;
-                case 'ease':
-                    return (x ** 2) * (3 - 2 * x);
-                case 'ease-in':
-                    return x ** 2;
-                case 'ease-out':
-                    return -1 * (x - 1) ** 2 + 1;
-                case 'ease-in-out':
-                    return (x < 0.5) ? 2 * x ** 2 : 4 * x - 2 * x ** 2 - 1;
-                default:
-                    return x;
-            }
+        const moves = [];
+        const take = (from, to) => {
+            here.splice(here.indexOf(from), 1);
+            missing.splice(missing.indexOf(to), 1);
+            moves.push({ from: from.square, to: to.square, piece: from.square.piece, key: to.key });
         };
+
+        if (lead) {
+            const from = here.find(({ square }) => square.id === lead.from);
+            const to = missing.find(({ square }) => square.id === lead.to);
+            // A pawn that becomes something else is still the piece that moves
+            if (from && to && from.key[0] === to.key[0]) take(from, to);
+        }
+
+        // The nearest piece of the same kind is the one that went there
+        const pairs = [];
+        for (const from of here) {
+            for (const to of missing) {
+                if (from.key !== to.key) continue;
+                const distance = Math.abs(from.square.row - to.square.row) + Math.abs(from.square.col - to.square.col);
+                pairs.push({ from, to, distance });
+            }
+        }
+        pairs.sort((a, b) => a.distance - b.distance);
+        for (const { from, to } of pairs) {
+            if (here.includes(from) && missing.includes(to)) take(from, to);
+        }
+
+        return { moves, removals: here.map(({ square }) => square), additions: missing };
     }
 
     /**
-     * Cleans up resources
+     * Brings the squares to a position. When this returns every piece is on its square: only the movement is still to be seen
+     * @param {Object} drawing
+     * @param {Square[]} drawing.squares
+     * @param {function(string): string|null} drawing.wanted - The piece a square must have, as "wq"
+     * @param {HTMLElement} drawing.board
+     * @param {boolean} [drawing.animate]
+     * @param {boolean} [drawing.together] - All at once, not one after the other
+     * @param {{ from: string, to: string }} [drawing.lead] - The move that was played, when it was one
+     * @param {boolean} [drawing.dropped] - The piece of that move is already there: a hand carried it
+     * @param {function(): void} [drawing.done]
+     */
+    draw({ squares, wanted, board, animate = true, together = false, lead = null, dropped = false, done = null }) {
+        // What is still moving gets there now. This may play another move, so it comes before looking at the squares
+        this.finish();
+
+        const { config } = this;
+        const { moves, removals, additions } = this._changes(squares, wanted, lead);
+        const moving = animate && !prefersStillness();
+        const animations = [];
+        const leaving = [];
+        const travellers = [];
+        let index = 0;
+        let end = 0;
+        const run = (element, motion, duration, delay, fill) => {
+            if (duration <= 0) return;
+            end = Math.max(end, delay + duration);
+            const animation = play(element, motion, duration, delay, fill);
+            if (animation) animations.push(animation);
+        };
+        const delay = () => (together ? 0 : index++ * steps(config));
+
+        const moveTime = moving && config.moveStyle !== 'teleport' ? config.moveTime : 0;
+        const side = moveTime && moves.length ? board.offsetWidth / 8 : 0;
+        const turned = board.classList.contains('flipped') ? -1 : 1;
+
+        moves.forEach(({ from }) => from.removePiece(true));
+
+        // The captured piece goes while the other arrives
+        const captureTime = moving && config.captureStyle !== 'instant' ? config.captureTime : 0;
+        for (const square of removals) {
+            const { piece } = square;
+            square.piece = null;
+            const wait = lead ? 0 : delay();
+            if (!captureTime) {
+                piece.destroy();
+                continue;
+            }
+            // No longer a piece of the position, for who counts them on the page
+            piece.element.className = 'leaving';
+            leaving.push(piece);
+            run(piece.element, LEAVE[config.captureStyle], captureTime, wait, 'both');
+        }
+
+        for (const { from, to, piece, key } of moves) {
+            const instant = dropped && lead && from.id === lead.from;
+            const time = instant ? 0 : moveTime;
+            const wait = instant ? 0 : delay();
+            const motion = side && time
+                ? travel(config.moveStyle, (from.col - to.col) * side * turned, (to.row - from.row) * side * turned, {
+                    easing: config.moveEasing,
+                    arcHeight: config.moveArcHeight
+                })
+                : null;
+
+            if (piece.color + piece.type === key) {
+                to.putPiece(piece);
+                piece.element.classList.add('moving');
+                run(piece.element, motion, time, wait);
+                travellers.push(piece);
+                continue;
+            }
+            // A promotion: the pawn gets there, and the new piece takes its place
+            const promoted = this.convertPiece(key);
+            to.putPiece(promoted);
+            if (time) {
+                piece.element.className = 'leaving moving';
+                to.element.appendChild(piece.element);
+                leaving.push(piece);
+                run(piece.element, motion, time, wait);
+                run(promoted.element, APPEAR.pulse, 300, wait + time);
+            } else {
+                piece.destroy();
+                if (moving) run(promoted.element, APPEAR.pulse, config.moveTime && 300, 0);
+            }
+        }
+
+        const appearanceTime = moving && config.appearanceStyle !== 'instant' ? config.appearanceTime : 0;
+        for (const { square, key } of additions) {
+            const piece = this.convertPiece(key);
+            square.putPiece(piece);
+            run(piece.element, APPEAR[config.appearanceStyle], appearanceTime, delay());
+        }
+
+        this._running = { animations, leaving, travellers, done, timer: null, land: moving && moveTime > 0 };
+        if (end > 0) {
+            this._running.timer = setTimeout(() => this.finish(true), end);
+        } else {
+            this.finish();
+        }
+    }
+
+    /**
+     * Ends the movement under way, wherever it is
+     * @param {boolean} [arrived=false] - It had its time: the pieces can land
+     */
+    finish(arrived = false) {
+        const running = this._running;
+        if (!running) return;
+        this._running = null;
+        clearTimeout(running.timer);
+        running.animations.forEach((animation) => animation.cancel());
+        running.leaving.forEach((piece) => piece.destroy());
+        running.travellers.forEach((piece) => {
+            piece.element?.classList.remove('moving');
+            if (arrived && running.land && piece.element) {
+                play(piece.element, LAND[this.config.landingEffect], this.config.landingDuration);
+            }
+        });
+        running.done?.();
+    }
+
+    /** @returns {boolean} Something is still moving */
+    isRunning() { return this._running !== null; }
+
+    /**
+     * Sends a piece that was carried away back to its square
+     * @param {Piece} piece
+     * @param {{ x: number, y: number }} offset - How far it is, in pixels
+     */
+    snapback(piece, { x, y }) {
+        if (!piece.element || prefersStillness() || !this.config.snapbackAnimation) return;
+        const { element } = piece;
+        element.classList.add('moving');
+        const animation = play(element, travel('slide', x, y, { easing: this.config.snapbackEasing || 'ease' }), this.config.snapbackTime);
+        const rest = () => element.classList.remove('moving');
+        if (animation) animation.onfinish = animation.oncancel = rest;
+        else rest();
+    }
+
+    /**
+     * Forgets the movement under way, and calls nobody
      */
     destroy() {
-        // Cleanup any cached pieces or references
+        if (this._running) this._running.done = null;
+        this.finish();
     }
 }
 
@@ -8119,15 +6015,30 @@ class PositionService {
             return DEFAULT_STARTING_POSITION;
         }
         
-        if (this.validateFen(position)) {
-            return position;
-        }
-        
         if (STANDARD_POSITIONS[position]) {
             return STANDARD_POSITIONS[position];
         }
-        
-        throw new ValidationError(ERROR_MESSAGES.invalid_position + position, 'position', position);
+
+        if (/^\s*[prnbqk1-8]+(\/[prnbqk1-8]+){7}\s*$/i.test(position)) return this._convertPlacement(position.trim());
+
+        // chess.js says what is wrong with it, if anything is
+        return position;
+    }
+
+    /**
+     * Only the first part of a FEN, which says where the pieces are: white moves, as for an object
+     * @private
+     */
+    _convertPlacement(placement) {
+        const pieces = {};
+        const rows = placement.split('/').map((row) => row.replace(/\d/g, (empty) => '.'.repeat(empty)));
+        if (rows.some((row) => row.length !== 8)) return placement;
+        rows.forEach((row, i) => [...row].forEach((letter, col) => {
+            if (letter === '.') return;
+            const type = letter.toLowerCase();
+            pieces[BOARD_LETTERS[col] + (8 - i)] = type + (letter === type ? 'b' : 'w');
+        }));
+        return this._convertObjectPosition(pieces);
     }
 
     /**
@@ -8153,7 +6064,9 @@ class PositionService {
                         empty = 0;
                     }
                     // Convert piece notation: white pieces become uppercase, black remain lowercase
-                    const fenPiece = piece[1] === 'w' ? piece[0].toUpperCase() : piece[0].toLowerCase();
+                    // Either order, as everywhere else: "wq" and "qw". A bishop is the only piece with the letter of a colour
+                    const [type, color] = 'prnbqk'.includes(piece[0]) && 'wb'.includes(piece[1]) ? piece : [piece[1], piece[0]];
+                    const fenPiece = color === 'w' ? type.toUpperCase() : type.toLowerCase();
                     rowParts.push(fenPiece);
                 } else {
                     empty++;
@@ -8167,7 +6080,14 @@ class PositionService {
             parts.push(rowParts.join(''));
         }
         
-        return parts.join('/') + ' w KQkq - 0 1';
+        // The right to castle needs a king and a rook that can still have never moved
+        const stands = (piece, square) => [piece, piece[1] + piece[0]].includes(position[square]);
+        const rights = [['K', 'w1', 'h1'], ['Q', 'w1', 'a1'], ['k', 'b8', 'h8'], ['q', 'b8', 'a8']]
+            .filter(([, side, corner]) => stands(`k${side[0]}`, `e${side[1]}`) && stands(`r${side[0]}`, corner))
+            .map(([letter]) => letter)
+            .join('');
+
+        return `${parts.join('/')} w ${rights || '-'} - 0 1`;
     }
 
     /**
@@ -8194,12 +6114,22 @@ class PositionService {
     }
 
     /**
+     * The last move of the game, without going through the ones before
+     * @returns {{ from: string, to: string }|null}
+     */
+    lastMove() {
+        const move = this.game?._history[this.game._history.length - 1]?.move;
+        const name = (square) => BOARD_LETTERS[square & 15] + (8 - (square >> 4));
+        return move ? { from: name(move.from), to: name(move.to) } : null;
+    }
+
+    /**
      * Validates a FEN string
      * @param {string} fen - FEN string to validate
      * @returns {boolean} True if valid, false otherwise
      */
     validateFen(fen) {
-        return validateFen(fen);
+        return validateFen(fen).ok;
     }
 
     /**
@@ -8283,126 +6213,181 @@ class PositionService {
 }
 
 /**
- * Main Chessboard class - Orchestrates all services and components
+ * Arrows and circles over the board
+ * @module services/ShapeService
+ * @since 2.5.0
+ */
+
+const SVG = 'http://www.w3.org/2000/svg';
+const NAMED = { green: '#15781b', red: '#b3261e', blue: '#1f5fbf', yellow: '#d08700' };
+
+const make = (name, attributes) => {
+    const element = document.createElementNS(SVG, name);
+    Object.entries(attributes).forEach(([key, value]) => element.setAttribute(key, value));
+    return element;
+};
+
+class ShapeService {
+    /**
+     * @param {BoardService} boardService
+     */
+    constructor(boardService) {
+        this.boardService = boardService;
+        this._shapes = [];
+        this._layer = null;
+    }
+
+    /** @returns {{ from: string, to?: string, color: string }[]} */
+    get() { return this._shapes.map((shape) => ({ ...shape })); }
+
+    /**
+     * @param {{ from: string, to?: string, color?: string }[]} shapes - Without `to`, or with the same square, a circle
+     */
+    set(shapes) {
+        if (!Array.isArray(shapes)) throw new Error('[shapes] A list is needed');
+        this._shapes = shapes.map(({ from, to, color = 'green' }) => {
+            [from, to].forEach((id) => {
+                if (id !== undefined && !this.boardService.getSquare(id)) throw new Error(`[shapes] Invalid square: ${id}`);
+            });
+            if (!from) throw new Error('[shapes] A shape needs a square to start from');
+            return to && to !== from ? { from, to, color } : { from, color };
+        });
+        this.draw();
+    }
+
+    /** Adds a shape, or takes it off when it is already there */
+    toggle(shape) {
+        const same = (one) => one.from === shape.from && (one.to || one.from) === (shape.to || shape.from);
+        const old = this._shapes.find(same);
+        const rest = this._shapes.filter((one) => !same(one));
+        this.set(old && old.color === shape.color ? rest : [...rest, shape]);
+    }
+
+    /**
+     * @param {Object} [preview] - A shape still under the hand
+     */
+    draw(preview) {
+        const board = this.boardService.element;
+        const shapes = preview ? [...this._shapes, preview] : this._shapes;
+        this._layer?.remove();
+        this._layer = null;
+        if (!board || !shapes.length) return;
+        const turned = board.classList.contains('flipped');
+        const centre = (id) => {
+            const { row, col } = this.boardService.getSquare(id);
+            return turned ? [8.5 - col, row - 0.5] : [col - 0.5, 8.5 - row];
+        };
+        this._layer = make('svg', { class: 'shapes', viewBox: '0 0 8 8', 'aria-hidden': 'true' });
+        shapes.forEach((shape) => this._layer.appendChild(this._figure(shape, centre)));
+        board.appendChild(this._layer);
+    }
+
+    _figure({ from, to, color = 'green' }, centre) {
+        const paint = NAMED[color] || color;
+        const [x, y] = centre(from);
+        if (!to || to === from) {
+            return make('circle', { cx: x, cy: y, r: 0.45, fill: 'none', stroke: paint, 'stroke-width': 0.07 });
+        }
+        const [toX, toY] = centre(to);
+        const length = Math.hypot(toX - x, toY - y);
+        const angle = (Math.atan2(toY - y, toX - x) * 180) / Math.PI;
+        // Drawn to the right from the first square, then turned
+        const tip = length - 0.1;
+        const neck = tip - 0.4;
+        return make('path', {
+            d: `M0.2-0.08H${neck}V-0.22L${tip} 0L${neck} 0.22V0.08H0.2Z`,
+            transform: `translate(${x} ${y}) rotate(${angle})`,
+            fill: paint
+        });
+    }
+
+    destroy() {
+        this._layer?.remove();
+        this._layer = null;
+        this._shapes = [];
+    }
+}
+
+/**
+ * The board: puts the services together and offers the methods
  * @module core/Chessboard
  * @since 2.0.0
  */
 
 
 /**
- * Main Chessboard class responsible for coordinating all services
- * Implements the Facade pattern to provide a unified interface
+ * A chess board on a page. The game of chess.js under it is the truth: every method changes that, and the page
+ * is then brought to it
  * @class
  */
 let Chessboard$1 = class Chessboard {
     /**
-     * Creates a new Chessboard instance
-     * @param {Object} config - Configuration object
-     * @throws {ConfigurationError} If configuration is invalid
+     * @param {Object} config - The options. `id` is the id of an element, or the element
+     * @throws {ConfigurationError} If they are not valid
      */
     constructor(config) {
+        this._undoneMoves = [];
+        this._destroyed = false;
+        this._pending = null;
+        this._premove = null;
         try {
-            // Initialize performance monitoring
-            this._performanceMonitor = new PerformanceMonitor();
-            this._performanceMonitor.startMeasure('chessboard-initialization');
-
-            // Validate and initialize configuration
-            this._validateAndInitializeConfig(config);
-
-            // Initialize services
+            if (!config || typeof config !== 'object') {
+                throw new ConfigurationError('Configuration must be an object', 'config', config);
+            }
+            this.config = new ChessboardConfig(config);
+            if (!this.config.id_div && !this.config.container) {
+                throw new ConfigurationError('Configuration must include id_div', 'id_div', this.config.id_div);
+            }
             this._initializeServices();
-
-            // Initialize the board
             this._initialize();
-
-            this._performanceMonitor.endMeasure('chessboard-initialization');
         } catch (error) {
             this._handleConstructorError(error);
         }
-        this._undoneMoves = [];
-        this._destroyed = false;
-        this._animationTimeouts = [];
     }
 
     /**
-     * Validates and initializes configuration
+     * Cleans up, and says what went wrong
      * @private
-     * @param {Object} config - Raw configuration object
-     * @throws {ConfigurationError} If configuration is invalid
-     */
-    _validateAndInitializeConfig(config) {
-        if (!config || typeof config !== 'object') {
-            throw new ConfigurationError('Configuration must be an object', 'config', config);
-        }
-
-        this.config = new ChessboardConfig(config);
-
-        // Validate required configuration
-        if (!this.config.id_div) {
-            throw new ConfigurationError('Configuration must include id_div', 'id_div', this.config.id_div);
-        }
-    }
-
-    /**
-     * Handles constructor errors gracefully
-     * @private
-     * @param {Error} error - Error that occurred during construction
      */
     _handleConstructorError(error) {
         console.error('Chessboard initialization failed:', error);
-
-        // Clean up any partially initialized resources
+        this._destroyed = true;
+        try { this.boardService?.destroy(); } catch { /* it never got that far */ }
+        this.accessibilityService?.destroy();
         this._cleanup();
-
-        // Re-throw with additional context
-        if (error instanceof ChessboardError) {
-            throw error;
-        } else {
-            throw new ChessboardError('Failed to initialize chessboard', 'INITIALIZATION_ERROR', {
-                originalError: error.message,
-                stack: error.stack
-            });
-        }
+        if (error instanceof ChessboardError) throw error;
+        throw new ChessboardError('Failed to initialize chessboard', 'INITIALIZATION_ERROR', {
+            originalError: error.message,
+            stack: error.stack
+        });
     }
 
-    /**
-     * Cleans up any partially initialized resources (safe to call multiple times)
-     * @private
-     */
+    /** @private */
     _cleanup() {
-        // Remove event listeners if present
-        if (this.eventService && typeof this.eventService.removeListeners === 'function') {
-            this.eventService.removeListeners();
-        }
-        // Clear timeouts
-        if (this._updateTimeout) {
-            clearTimeout(this._updateTimeout);
-            this._updateTimeout = null;
-        }
-        // Null all services
+        this.eventService?.removeListeners();
+        clearTimeout(this._pending?.timer);
+        this._pending = null;
         this.validationService = null;
         this.coordinateService = null;
         this.positionService = null;
         this.boardService = null;
         this.pieceService = null;
-        this.animationService = null;
         this.moveService = null;
         this.eventService = null;
+        this.shapeService = null;
+        this.accessibilityService = null;
     }
 
-    /**
-     * Initializes all services
-     * @private
-     */
+    /** @private */
     _initializeServices() {
-        // Core services
         this.validationService = new ValidationService();
         this.coordinateService = new CoordinateService(this.config);
         this.positionService = new PositionService(this.config);
         this.boardService = new BoardService(this.config);
         this.pieceService = new PieceService(this.config);
-        this.animationService = new AnimationService(this.config);
         this.moveService = new MoveService(this.config, this.positionService);
+        this.shapeService = new ShapeService(this.boardService);
+        this.accessibilityService = new AccessibilityService(this.config, this.boardService);
         this.eventService = new EventService(
             this.config,
             this.boardService,
@@ -8410,881 +6395,313 @@ let Chessboard$1 = class Chessboard {
             this.coordinateService,
             this
         );
-
-        // State management
-        this._updateTimeout = null;
-        this._isAnimating = false;
-
-        // Bind methods to preserve context
-        this._boundUpdateBoardPieces = this._updateBoardPieces.bind(this);
-        this._boundOnSquareClick = this._onSquareClick.bind(this);
-        this._boundOnPieceHover = this._onPieceHover.bind(this);
-        this._boundOnPieceLeave = this._onPieceLeave.bind(this);
+        this.accessibilityService.picked = () => this.eventService?.getClicked();
+        this.accessibilityService.promoting = () => this.eventService?.promotion;
     }
 
     /**
-     * Initializes the board
+     * Builds the board from its options
      * @private
      */
     _initialize() {
-        this._initParams();
-        this._setGame(this.config.position);
-        this._buildBoard();
-        this._buildSquares();
-        this._addListeners();
-        this._updateBoardPieces(true, true); // Initial position load
-        if (this._notifiedFen === undefined) {
-            this._notifiedFen = this.fen();
-        }
+        this.pieceService.destroy();
+        this.eventService.destroy();
+        this.accessibilityService.destroy();
+        this.boardService.removeSquares();
+        this._undoneMoves = [];
+        this._premove = null;
 
-        // Apply flipped class if initial orientation is black
-        if (this.coordinateService.getOrientation() === 'b' && this.boardService.element) {
-            this.boardService.element.classList.add('flipped');
-        }
-    }
-
-    /**
-     * Initializes parameters and state
-     * @private
-     */
-    _initParams() {
-        // Reset state
-        this.eventService.setClicked(null);
-        this.eventService.setPromoting(false);
-        this.eventService.setAnimating(false);
-    }
-
-    /**
-     * Sets up the game with initial position
-     * @private
-     * @param {string|Object} position - Initial position
-     */
-    _setGame(position) {
-        this.positionService.setGame(position);
-    }
-
-    /**
-     * Builds the board DOM structure
-     * @private
-     * Best practice: always remove squares (destroy JS/DOM) before clearing the board container.
-     */
-    _buildBoard() {
-        if (this._isUndoRedo) {
-            return;
-        }
-        // Forza la pulizia completa del contenitore board (DOM)
-        const boardContainer = document.getElementById(this.config.id_div);
-        if (boardContainer) boardContainer.innerHTML = '';
-        // Force remove all pieces from all squares (no animation, best practice)
-        if (this.boardService && this.boardService.squares) {
-            Object.values(this.boardService.squares).forEach(sq => sq && sq.forceRemoveAllPieces && sq.forceRemoveAllPieces());
-        }
-        if (this.boardService && this.boardService.removeSquares) this.boardService.removeSquares();
-        if (this.boardService && this.boardService.removeBoard) this.boardService.removeBoard();
+        this.positionService.setGame(this.config.position);
         this.boardService.buildBoard();
-    }
-
-    /**
-     * Builds all squares on the board
-     * @private
-     */
-    _buildSquares() {
-        if (this._isUndoRedo) {
-            return;
-        }
-        if (this.boardService && this.boardService.removeSquares) {
-            this.boardService.removeSquares();
-        }
         // Always from a8 to h1: with black at the bottom the "flipped" class turns them round
         this.boardService.buildSquares((row, col) => [8 - row, col + 1]);
+        this._flipVisual(this.boardService.element, this.coordinateService.getOrientation() === 'b');
+        this.accessibilityService.build();
+        this.eventService.addListeners();
+        this.shapeService.draw();
+
+        const { appearanceStyle, appearanceTime } = this.config;
+        this._updateBoardPieces(appearanceStyle !== 'instant' && appearanceTime > 0, true);
+        this._notifiedFen ??= this.fen();
     }
 
-    /**
-     * Adds event listeners to squares
-     * @private
-     */
-    _addListeners() {
-        this.eventService.addListeners(
-            this._boundOnSquareClick,
-            this._boundOnPieceHover,
-            this._boundOnPieceLeave
-        );
-    }
+    // -------------------
+    // What a hand does
+    // -------------------
 
     /**
-     * Handles square click events
+     * Plays the move of a hand, if it can be played
      * @private
-     * @param {Square} square - Clicked square
-     * @param {boolean} [animate=true] - Whether to animate
-     * @param {boolean} [dragged=false] - Whether triggered by drag
-     * @returns {boolean} True if successful
+     * @param {Square} from
+     * @param {Square} to
+     * @param {string} [promotion]
+     * @param {boolean} [animate=true]
+     * @param {boolean} [dropped=false] - The piece is already on the square
+     * @returns {boolean} It was played
      */
-    _onSquareClick(square, animate = true, dragged = false) {
-        return this.eventService.onClick(
-            square,
-            this._onMove.bind(this),
-            this._onSelect.bind(this),
-            this._onDeselect.bind(this),
-            animate,
-            dragged
-        );
-    }
+    _onMove(from, to, promotion = null, animate = true, dropped = false) {
+        const move = new Move$1(from, to, promotion);
+        const legal = move.check() && (!this.config.onlyLegalMoves || move.isLegal(this.positionService.getGame()));
+        if (!legal || (!promotion && this.moveService.requiresPromotion(move))) return false;
+        // The page has a say, and may have changed something while saying it
+        if (!this.config.onMove(move) || this._destroyed) return false;
 
-    /**
-     * Handles piece hover events
-     * @private
-     * @param {Square} square - Hovered square
-     */
-    _onPieceHover(square) {
-        if (this.config.hints && !this.eventService.getClicked()) {
-            // Only show hints if no square is selected
-            this._hintMoves(square);
-        }
-    }
-
-    /**
-     * Handles piece leave events
-     * @private
-     * @param {Square} square - Left square
-     */
-    _onPieceLeave(square) {
-        if (this.config.hints && !this.eventService.getClicked()) {
-            // Only remove hints if no square is selected
-            this._dehintMoves(square);
-        }
-    }
-
-    /**
-     * Handles move execution
-     * @private
-     * @param {Square} fromSquare - Source square
-     * @param {Square} toSquare - Target square
-     * @param {string} [promotion] - Promotion piece
-     * @param {boolean} [animate=true] - Whether to animate
-     * @returns {boolean} True if move was successful
-     */
-    _onMove(fromSquare, toSquare, promotion = null, animate = true) {
-        const move = new Move$1(fromSquare, toSquare, promotion);
-
-        // 1. Validate the move
-        if (!move.check() || (this.config.onlyLegalMoves && !move.isLegal(this.positionService.getGame()))) {
-            this._clearVisualState(); // Always clear state on invalid move
-            return false;
-        }
-
-        // 2. Check for promotion (if not already provided)
-        if (!move.hasPromotion() && this._requiresPromotion(move)) {
-            // Promotion is required but not provided, let the promotion handler take over.
-            // Do not execute the move here.
-            return false;
-        }
-
-        // 3. Execute the move
-        // The onMove callback is for the user to approve the move, not to execute it.
-        if (this.config.onMove(move)) {
-            this._executeMove(move, animate);
-            return true;
-        }
-
-        // 4. If user rejects the move, clear state
         this._clearVisualState();
-        return false;
+        const gameMove = this.moveService.executeMove(move);
+        this._undoneMoves = [];
+        this._markMove(gameMove);
+        this._draw({ animate, lead: gameMove, dropped, done: () => this.config.onMoveEnd(gameMove) });
+        this._sayMove(gameMove);
+        return true;
     }
 
     /**
-     * Handles square selection
+     * A piece was picked up
      * @private
-     * @param {Square} square - Selected square
      */
-    _onSelect(square) {
-        if (this.config.clickable) {
-            square.select();
-            this._hintMoves(square);
-        }
+    _select(square) {
+        this.eventService.setClicked(square);
+        square.select();
+        this._hintMoves(square);
+        this.accessibilityService.refresh();
     }
 
     /**
-     * Handles square deselection
+     * Shows where a piece can go
      * @private
-     * @param {Square} square - Deselected square
-     */
-    _onDeselect(square) {
-        this._clearVisualState();
-    }
-
-    /**
-     * Shows legal move hints for a square
-     * @private
-     * @param {Square} square - Square to show hints for
      */
     _hintMoves(square) {
-        if (!this.config.onlyLegalMoves || !this.moveService.canMove(square)) return;
+        this._clearHints();
+        if (!this.config.onlyLegalMoves || !square.piece) return;
+        const { color } = square.piece;
+        const targets = this._isPremove(square)
+            ? this.moveService.premoves(square)
+            : this.moveService.canMove(square)
+                ? this.moveService.getCachedLegalMoves(square).map(({ to }) => to)
+                : [];
+        targets.forEach((id) => {
+            const target = this.boardService.getSquare(id);
+            target.putHint(Boolean(target.piece) && target.piece.color !== color);
+        });
+    }
 
-        // Clear existing hints first
-        this.boardService.applyToAllSquares('removeHint');
+    /** @private */
+    _clearHints() { this.boardService.applyToAllSquares('removeHint'); }
 
-        const moves = this.moveService.getCachedLegalMoves(square);
-
-        for (const move of moves) {
-            if (move.to && move.to.length === 2) {
-                const targetSquare = this.boardService.getSquare(move.to);
-                if (targetSquare) {
-                    const hasEnemyPiece = targetSquare.piece &&
-                        targetSquare.piece.color !== this.positionService.getGame().turn();
-                    targetSquare.putHint(hasEnemyPiece);
-                }
-            }
-        }
+    /**
+     * Takes away the selection, the hints and the highlights
+     * @private
+     */
+    _clearVisualState() {
+        this.eventService.setClicked(null);
+        this.boardService.list().forEach((square) => {
+            square.deselect();
+            square.removeHint();
+            square.dehighlight();
+        });
+        this.accessibilityService.refresh();
     }
 
     /**
-     * Removes legal move hints for a square
+     * A refused piece goes back
      * @private
-     * @param {Square} square - Square to remove hints for
      */
-    _dehintMoves(square) {
-        const moves = this.moveService.getCachedLegalMoves(square);
-
-        for (const move of moves) {
-            if (move.to && move.to.length === 2) {
-                const targetSquare = this.boardService.getSquare(move.to);
-                if (targetSquare) {
-                    targetSquare.removeHint();
-                }
-            }
-        }
+    _onSnapback(square, piece, offset = { x: 0, y: 0 }) {
+        this.pieceService.snapback(piece, offset);
+        this.config.onSnapbackEnd(square, piece);
     }
 
     /**
-     * Checks if a move requires promotion
+     * A piece was thrown off the board
      * @private
-     * @param {Move} move - Move to check
-     * @returns {boolean} True if promotion is required
      */
-    _requiresPromotion(move) {
-        return this.moveService.requiresPromotion(move);
-    }
-
-    /**
-     * Executes a move
-     * @private
-     * @param {Move} move - Move to execute
-     * @param {boolean} [animate=true] - Whether to animate
-     */
-    _executeMove(move, animate = true) {
-        // Always clear visual state before executing a move to prevent artifacts
-        this._clearVisualState();
-
-        const game = this.positionService.getGame();
-        if (!game) {
-            throw new ChessboardError('Game not initialized', 'GAME_ERROR');
-        }
-
-        // Execute the move on the game engine
-        const gameMove = this.moveService.executeMove(move);
-        if (!gameMove) {
-            // This should not happen if validation passed, but as a safeguard:
-            console.error('Move execution failed unexpectedly for move:', move);
-            this._updateBoardPieces(false); // Sync board with game state
-            return;
-        }
-
+    _onRemove(square) {
+        this.positionService.getGame().remove(square.id);
         this._undoneMoves = [];
+        this._updateBoardPieces(true);
+    }
 
-        // Clear previous move highlights
+    /** Takes away what was drawn with the right button @private */
+    _clearDrawing() {
+        if (!this.shapeService.get().length) return;
+        this.shapeService.set([]);
+        this.config.onShapes([]);
+    }
+
+    // -------------------
+    // A move in advance
+    // -------------------
+
+    /** A piece whose turn has not come, on a board that lets it be moved in advance @private */
+    _isPremove(square) {
+        const { premove, onlyLegalMoves, movableColors } = this.config;
+        return Boolean(premove && onlyLegalMoves && square?.piece?.color === movableColors && this.turn() !== movableColors && !this.isGameOver());
+    }
+
+    /** @private */
+    _setPremove(from, to) {
+        if (!this.moveService.premoves(from).includes(to.id)) return false;
+        this._clearVisualState();
+        this._premove = { from: from.id, to: to.id };
+        [from, to].forEach((square) => square.premoved());
+        this.config.onPremove({ ...this._premove });
+        return true;
+    }
+
+    /**
+     * Its turn has come: it is played if it is legal, and forgotten if it is not. A pawn becomes a queen
+     * @private
+     */
+    _playPremove() {
+        const { _premove: move } = this;
+        if (!move || this.turn() !== this.config.movableColors) return;
+        this.cancelPremove();
+        const [from, to] = [move.from, move.to].map((id) => this.boardService.getSquare(id));
+        if (!from.piece || from.piece.color !== this.turn()) return;
+        this._onMove(from, to, this.moveService.requiresPromotion(new Move$1(from, to)) ? 'q' : null);
+    }
+
+    /**
+     * The move waiting for its turn
+     * @returns {{ from: string, to: string }|null}
+     */
+    getPremove() { return this._premove && { ...this._premove }; }
+
+    /**
+     * Forgets the move waiting for its turn
+     * @returns {boolean} There was one
+     */
+    cancelPremove() {
+        if (!this._premove) return false;
+        this._premove = null;
+        this.boardService.applyToAllSquares('unpremoved');
+        return true;
+    }
+
+    // -------------------
+    // From the game to the page
+    // -------------------
+
+    /**
+     * Marks the two squares of the last move
+     * @private
+     */
+    _markMove(move = this.positionService.lastMove()) {
         this.boardService.applyToAllSquares('unmoved');
-        
-        // Mark squares as moved for styling
-        move.from.moved();
-        move.to.moved();
-
-        // Handle animations and special moves (castle, en-passant)
-        const isCastle = this.moveService.isCastle(gameMove);
-        const isEnPassant = this.moveService.isEnPassant(gameMove);
-
-        if (animate && move.from.piece) {
-            // For simultaneous castle, start rook animation alongside the king
-            const isSimultaneousCastle = isCastle && this.config.animationStyle === 'simultaneous';
-            if (isSimultaneousCastle) {
-                setTimeout(() => {
-                    this._handleCastleMove(gameMove, true);
-                }, this.config.simultaneousAnimationDelay);
-            }
-
-            this.pieceService.translatePiece(
-                move,
-                !!move.to.piece, // was there a capture?
-                animate,
-                this._createDragFunction.bind(this),
-                () => {
-                    // After the main piece animation completes...
-                    // For sequential castle, animate rook AFTER king finishes
-                    // For simultaneous, rook was already animated above - don't animate again
-                    if (isCastle && !isSimultaneousCastle) {
-                        this._handleSpecialMoveAnimation(gameMove);
-                    } else if (isEnPassant) {
-                        this._handleSpecialMoveAnimation(gameMove);
-                    }
-                    // Notify user that the move is fully complete
-                    this.config.onMoveEnd(gameMove);
-                    // For simultaneous castle, the rook callback will handle the final sync
-                    // to avoid interfering with the ongoing rook animation
-                    if (!isSimultaneousCastle) {
-                        this._updateBoardPieces(false);
-                    }
-                }
-            );
-        } else {
-            // If not animating, handle special moves immediately and update the board
-            if (isCastle) {
-                this._handleSpecialMove(gameMove);
-            } else if (isEnPassant) {
-                this._handleSpecialMove(gameMove);
-            }
-            this._updateBoardPieces(false);
-            this.config.onMoveEnd(gameMove);
-        }
+        if (!move || !this.config.moveHighlight) return;
+        [move.from, move.to].forEach((id) => this.boardService.getSquare(id).moved());
     }
 
-    /**
-     * Handles special moves (castle, en passant) without animation
-     * @private
-     * @param {Object} gameMove - Game move object
-     */
-    _handleSpecialMove(gameMove) {
-        if (this.moveService.isCastle(gameMove)) {
-            this._handleCastleMove(gameMove, false);
-        } else if (this.moveService.isEnPassant(gameMove)) {
-            this._handleEnPassantMove(gameMove, false);
-        }
+    /** @private */
+    _markCheck() {
+        this.boardService.applyToAllSquares('unchecked');
+        if (!this.config.checkHighlight || !this.inCheck()) return;
+        const turn = this.turn();
+        this.boardService.list().find(({ piece }) => piece?.type === 'k' && piece.color === turn)?.checked();
     }
 
-    /**
-     * Handles special moves (castle, en passant) with animation
-     * @private
-     * @param {Object} gameMove - Game move object
-     */
-    _handleSpecialMoveAnimation(gameMove) {
-        if (this.moveService.isCastle(gameMove)) {
-            this._handleCastleMove(gameMove, true);
-        } else if (this.moveService.isEnPassant(gameMove)) {
-            this._handleEnPassantMove(gameMove, true);
-        }
-    }
-
-    /**
-     * Handles castle move by moving the rook
-     * @private
-     * @param {Object} gameMove - Game move object
-     * @param {boolean} animate - Whether to animate
-     */
-    _handleCastleMove(gameMove, animate) {
-        const rookMove = this.moveService.getCastleRookMove(gameMove);
-        if (!rookMove) return;
-
-        const rookFromSquare = this.boardService.getSquare(rookMove.from);
-        const rookToSquare = this.boardService.getSquare(rookMove.to);
-
-        if (!rookFromSquare || !rookToSquare || !rookFromSquare.piece) {
-            return;
-        }
-
-        if (animate) {
-            // Always use translatePiece for smooth sliding animation
-            const rookPiece = rookFromSquare.piece;
-            this.pieceService.translatePiece(
-                { from: rookFromSquare, to: rookToSquare, piece: rookPiece },
-                false, // No capture for rook in castle
-                animate,
-                this._createDragFunction.bind(this),
-                () => {
-                    // After rook animation, update board state
-                    this._updateBoardPieces(false);
-                }
-            );
-        } else {
-            // Just update the board state
-            this._updateBoardPieces(false);
-        }
-    }
-
-    /**
-     * Handles en passant move by removing the captured pawn
-     * @private
-     * @param {Object} gameMove - Game move object
-     * @param {boolean} animate - Whether to animate
-     */
-    _handleEnPassantMove(gameMove, animate) {
-        const capturedSquare = this.moveService.getEnPassantCapturedSquare(gameMove);
-        if (!capturedSquare) return;
-
-        const capturedSquareObj = this.boardService.getSquare(capturedSquare);
-        if (!capturedSquareObj || !capturedSquareObj.piece) {
-            return;
-        }
-
-        if (animate) {
-            // Animate the captured pawn removal
-            this.pieceService.removePieceFromSquare(capturedSquareObj, true);
-            // Update board state after animation
-            setTimeout(() => {
-                this._updateBoardPieces(false);
-            }, this.config.moveTime);
-        } else {
-            // Just update the board state
-            this._updateBoardPieces(false);
-        }
+    /** @private */
+    _sayMove(move) {
+        if (!move?.san) return;
+        const { accessibilityService: access } = this;
+        const checkmate = move.san.endsWith('#');
+        access.say(access.labels.move({
+            move,
+            checkmate,
+            check: move.san.endsWith('+'),
+            draw: !checkmate && this.isDraw()
+        }));
     }
 
     /**
      * Calls onChange if the position is not the one it last heard of
      * @private
      */
-    _notifyChange() {
-        const fen = this.fen();
+    _notifyChange(fen) {
         if (fen === this._notifiedFen) return;
         this._notifiedFen = fen;
         this.config.onChange(fen);
     }
 
     /**
-     * Updates board pieces to match game state
+     * Brings the page to the position. An animated change waits for the end of the script that asked for it, so that
+     * many in a row are seen as one
      * @private
-     * @param {boolean} [animation=false] - Whether to animate
-     * @param {boolean} [isPositionLoad=false] - Whether this is a position load
+     * @param {boolean} [animate=false]
+     * @param {boolean} [together=false] - All the pieces at once, as for a new position
+     * @param {{ from: string, to: string }} [lead] - The move that was played, when it was one
      */
-    _updateBoardPieces(animation = false, isPositionLoad = false) {
+    _updateBoardPieces(animate = false, together = false, lead = null) {
         if (this._destroyed) return;
-        // Check if services are available
-        if (!this.positionService || !this.moveService || !this.eventService) {
-            return;
-        }
-
-        // Clear any pending update
-        if (this._updateTimeout) {
-            clearTimeout(this._updateTimeout);
-            this._updateTimeout = null;
-            // The pieces of a position not drawn yet still come in together
-            isPositionLoad = isPositionLoad || this._pendingPositionLoad;
-        }
-        this._pendingPositionLoad = isPositionLoad;
-
-        // Clear moves cache
         this.moveService.clearCache();
-
-        // Add small delay for click-to-move to avoid lag
-        if (animation && !this.eventService.getClicked()) {
-            this._updateTimeout = setTimeout(() => {
-                this._doUpdateBoardPieces(animation, isPositionLoad);
-                this._updateTimeout = null;
-
-                // Ensure hints are available for the next turn
-                this._ensureHintsAvailable();
-            }, 10);
-        } else {
-            this._doUpdateBoardPieces(animation, isPositionLoad);
-
-            // Ensure hints are available for the next turn
-            this._ensureHintsAvailable();
-        }
-    }
-
-    /**
-     * Ensures hints are available for the current turn
-     * @private
-     */
-    _ensureHintsAvailable() {
-        if (!this.config.hints) return;
-
-        // Small delay to ensure the board state is fully updated
-        setTimeout(() => {
-            if (this._destroyed) return;
-            // Clear any existing hints
-            this.boardService.applyToAllSquares('removeHint');
-
-            // The hints will be shown when the user hovers over pieces
-            // This just ensures the cache is ready
-            this.moveService.clearCache();
-        }, 50);
-    }
-
-    /**
-     * Performs the actual board update
-     * @private
-     * @param {boolean} [animation=false] - Whether to animate
-     * @param {boolean} [isPositionLoad=false] - Whether this is a position load (affects delay)
-     */
-    _doUpdateBoardPieces(animation = false, isPositionLoad = false) {
-        if (this._destroyed) return;
-        // Skip update if we're in the middle of a promotion
-        if (this._isPromoting) {
+        if (!animate) {
+            this._draw({ animate: false });
             return;
         }
-
-        // Check if services are available
-        if (!this.positionService || !this.positionService.getGame()) {
-            return;
-        }
-
-        const squares = this.boardService.getAllSquares();
-        const useSimultaneous = this.config.animationStyle === 'simultaneous';
-
-        if (useSimultaneous) {
-            this._doSimultaneousUpdate(squares, isPositionLoad, animation);
-        } else {
-            this._doSequentialUpdate(squares, animation);
-        }
-    }
-
-    /**
-     * Performs sequential piece updates (original behavior)
-     * @private
-     * @param {Object} squares - All squares
-     * @param {boolean} animation - Whether to animate
-     */
-    _doSequentialUpdate(squares, animation) {
-        // Cancel running animations and clean orphaned elements
-        Object.values(squares).forEach(square => {
-            const imgs = square.element.querySelectorAll('img.piece');
-            imgs.forEach(img => {
-                if (img.getAnimations) {
-                    img.getAnimations().forEach(anim => anim.cancel());
-                }
-                if (!square.piece || img !== square.piece.element) {
-                    img.remove();
-                }
-            });
-            if (square.piece && square.piece.element) {
-                square.piece.element.style = '';
-                square.piece.element.style.opacity = '1';
-            }
-        });
-
-        const expectedMap = {};
-        Object.values(squares).forEach(square => {
-            expectedMap[square.id] = this.positionService.getGamePieceId(square.id);
-        });
-
-        Object.values(squares).forEach(square => {
-            const expectedPieceId = expectedMap[square.id];
-            const currentPiece = square.piece;
-            const currentPieceId = currentPiece ? currentPiece.getId() : null;
-
-            // Se il pezzo attuale e quello atteso sono identici, non fare nulla
-            if (currentPieceId === expectedPieceId) {
-                return;
-            }
-
-            // Remove current piece if it doesn't match expected
-            if (currentPiece && currentPieceId !== expectedPieceId) {
-                // Always remove synchronously to avoid race condition with addition
-                this.pieceService.removePieceFromSquare(square, false);
-            }
-
-            // Add expected piece if it doesn't match current
-            if (expectedPieceId && currentPieceId !== expectedPieceId) {
-                const newPiece = this.pieceService.convertPiece(expectedPieceId);
-                this.pieceService.addPieceOnSquare(
-                    square,
-                    newPiece,
-                    animation,
-                    this._createDragFunction.bind(this)
-                );
-            }
-        });
-
-        this._addListeners();
-        this._notifyChange();
-    }
-
-    /**
-     * Performs simultaneous piece updates
-     * @private
-     * @param {Object} squares - All squares
-     * @param {boolean} [isPositionLoad=false] - Whether this is a position load
-     * @param {boolean} [animation=true] - Whether to animate
-     */
-    _doSimultaneousUpdate(squares, isPositionLoad = false, animation = true) {
-        // Increment generation to invalidate stale animation callbacks
-        this._updateGeneration = (this._updateGeneration || 0) + 1;
-        const generation = this._updateGeneration;
-
-        // Cancel pending animation timeouts from previous update
-        if (this._animationTimeouts) {
-            this._animationTimeouts.forEach(tid => clearTimeout(tid));
-            this._animationTimeouts = [];
-        }
-
-        // Cancel all running animations and force-sync DOM state
-        Object.values(squares).forEach(square => {
-            const imgs = square.element.querySelectorAll('img.piece');
-            imgs.forEach(img => {
-                // Cancel all Web Animations on this element so onfinish callbacks don't fire
-                if (img.getAnimations) {
-                    img.getAnimations().forEach(anim => anim.cancel());
-                }
-                // Remove orphaned images not matching current piece
-                if (!square.piece || img !== square.piece.element) {
-                    img.remove();
-                }
-            });
-            // Reset current piece element to clean state (remove animation artifacts)
-            if (square.piece && square.piece.element) {
-                square.piece.element.style = '';
-                square.piece.element.style.opacity = '1';
-                // Ensure element is attached to correct square
-                if (!square.element.contains(square.piece.element)) {
-                    square.element.appendChild(square.piece.element);
-                }
-            }
-        });
-
-        const currentMap = {};
-        const expectedMap = {};
-
-        Object.values(squares).forEach(square => {
-            const currentPiece = square.piece;
-            const expectedPieceId = this.positionService.getGamePieceId(square.id);
-            if (currentPiece) {
-                // Normalizza la chiave come 'color+type' lowercase
-                const key = (currentPiece.color + currentPiece.type).toLowerCase();
-                if (!currentMap[key]) currentMap[key] = [];
-                currentMap[key].push({ square, id: square.id });
-            }
-            if (expectedPieceId) {
-                // Normalizza la chiave come 'color+type' lowercase
-                const key = expectedPieceId.toLowerCase();
-                if (!expectedMap[key]) expectedMap[key] = [];
-                expectedMap[key].push({ square, id: square.id });
-            }
-        });
-
-        let animationsCompleted = 0;
-        let totalAnimations = 0;
-        const animationDelay = isPositionLoad ? 0 : this.config.simultaneousAnimationDelay;
-        let animationIndex = 0;
-
-        // First pass: compute matching for all piece types
-        const allRemovals = [];
-        const allAdditions = [];
-        const allMoves = [];
-
-        Object.keys(expectedMap).forEach(key => {
-            const fromList = (currentMap[key] || []).slice();
-            const toList = expectedMap[key].slice();
-
-            // Build distance matrix
-            const distances = [];
-            for (let i = 0; i < fromList.length; i++) {
-                distances[i] = [];
-                for (let j = 0; j < toList.length; j++) {
-                    distances[i][j] = Math.abs(fromList[i].square.row - toList[j].square.row) +
-                        Math.abs(fromList[i].square.col - toList[j].square.col);
-                }
-            }
-
-            // Greedy matching: pair closest pieces
-            const fromMatched = new Array(fromList.length).fill(false);
-            const toMatched = new Array(toList.length).fill(false);
-
-            while (true) {
-                let minDist = Infinity, minI = -1, minJ = -1;
-                for (let i = 0; i < fromList.length; i++) {
-                    if (fromMatched[i]) continue;
-                    for (let j = 0; j < toList.length; j++) {
-                        if (toMatched[j]) continue;
-                        if (distances[i][j] < minDist) {
-                            minDist = distances[i][j];
-                            minI = i;
-                            minJ = j;
-                        }
-                    }
-                }
-                if (minI === -1 || minJ === -1) break;
-                fromMatched[minI] = true;
-                toMatched[minJ] = true;
-                // Skip unchanged pieces (same square)
-                if (fromList[minI].square === toList[minJ].square) {
-                    continue;
-                }
-                allMoves.push({ from: fromList[minI].square, to: toList[minJ].square, piece: fromList[minI].square.piece });
-            }
-
-            // Collect unmatched current pieces (to remove)
-            for (let i = 0; i < fromList.length; i++) {
-                if (!fromMatched[i]) {
-                    allRemovals.push(fromList[i].square);
-                }
-            }
-
-            // Collect unmatched expected pieces (to add)
-            for (let j = 0; j < toList.length; j++) {
-                if (!toMatched[j]) {
-                    allAdditions.push({ square: toList[j].square, key });
-                }
-            }
-        });
-
-        // Also count removals for pieces whose type doesn't exist in expectedMap
-        Object.keys(currentMap).forEach(key => {
-            if (!expectedMap[key]) {
-                currentMap[key].forEach(entry => {
-                    allRemovals.push(entry.square);
-                });
-            }
-        });
-
-        // Count only actual animations
-        totalAnimations = allRemovals.length + allAdditions.length + allMoves.length;
-
-        if (totalAnimations === 0) {
-            this._addListeners();
-            this._notifyChange();
-            return;
-        }
-
-        // Detach moving pieces from source squares BEFORE any removals/additions
-        // This prevents additions to a move's source square from destroying the piece
-        allMoves.forEach(move => {
-            if (move.from.piece === move.piece) {
-                move.from.removePiece(true); // preserve element, just detach reference
-            }
-        });
-
-        // No animation: apply all changes synchronously
-        if (!animation) {
-            allRemovals.forEach(square => {
-                this.pieceService.removePieceFromSquare(square, false);
-            });
-            allMoves.forEach(move => {
-                this.pieceService.translatePiece(
-                    move, false, false, this._createDragFunction.bind(this)
-                );
-            });
-            allAdditions.forEach(({ square, key }) => {
-                const newPiece = this.pieceService.convertPiece(key);
-                this.pieceService.addPieceOnSquare(
-                    square, newPiece, false, this._createDragFunction.bind(this)
-                );
-            });
-            this._addListeners();
-            this._notifyChange();
-            return;
-        }
-
-        // Animated path
-        if (!this._animationTimeouts) this._animationTimeouts = [];
-
-        const onAnimationComplete = () => {
-            // Ignore callbacks from stale/destroyed boards
-            if (this._destroyed || this._updateGeneration !== generation) return;
-            animationsCompleted++;
-            if (animationsCompleted === totalAnimations) {
-                this._addListeners();
-                this._notifyChange();
-            }
+        const { _pending: before } = this;
+        clearTimeout(before?.timer);
+        this._pending = {
+            together: together || Boolean(before?.together),
+            lead: before ? null : lead,
+            timer: setTimeout(() => this._draw({ animate: true }), 0)
         };
+    }
 
-        // Dispatch moves first (pieces already detached from source)
-        allMoves.forEach(move => {
-            const tid = setTimeout(() => {
-                if (this._destroyed || this._updateGeneration !== generation) return;
-                this.pieceService.translatePiece(
-                    move,
-                    false,
-                    true,
-                    this._createDragFunction.bind(this),
-                    onAnimationComplete
-                );
-            }, animationIndex * animationDelay);
-            this._animationTimeouts.push(tid);
-            animationIndex++;
+    /** @private */
+    _draw({ animate, lead = null, dropped = false, done = null }) {
+        if (this._destroyed) return;
+        const { _pending: pending } = this;
+        clearTimeout(pending?.timer);
+        this._pending = null;
+
+        const game = this.positionService.getGame();
+        const fen = game.fen();
+        this.pieceService.draw({
+            squares: this.boardService.list(),
+            wanted: (id) => this.positionService.getGamePieceId(id),
+            board: this.boardService.element,
+            animate,
+            together: Boolean(pending?.together),
+            lead: lead || pending?.lead,
+            dropped,
+            done: () => {
+                if (this._destroyed) return;
+                done?.();
+                if (!this._destroyed) this._notifyChange(fen);
+                if (!this._destroyed) this._playPremove();
+            }
         });
+        if (this._destroyed) return;
+        this._settle();
+    }
 
-        // Dispatch removals
-        allRemovals.forEach(square => {
-            const tid = setTimeout(() => {
-                if (this._destroyed || this._updateGeneration !== generation) return;
-                this.pieceService.removePieceFromSquare(square, true, onAnimationComplete);
-            }, animationIndex * animationDelay);
-            this._animationTimeouts.push(tid);
-            animationIndex++;
+    /**
+     * After the pieces have changed: what was selected may have gone, and the rest is said again
+     * @private
+     */
+    _settle() {
+        this._markCheck();
+        const { eventService: hand } = this;
+        const { promotion } = hand;
+        if (promotion && !this.moveService.requiresPromotion(new Move$1(promotion.from, promotion.to))) {
+            hand.closePromotion();
+            this._clearVisualState();
+        }
+        const picked = hand.getClicked();
+        if (!hand.promotion) {
+            if (!picked) this._clearHints();
+            else if (this.moveService.canMove(picked) || this._isPremove(picked)) this._hintMoves(picked);
+            else if (!hand.isDragging) this._clearVisualState();
+        }
+        this.boardService.list().forEach((square) => {
+            const movable = this.config.draggable && (this.moveService.canMove(square) || this._isPremove(square));
+            square.element.classList.toggle('movable', movable);
         });
-
-        // Dispatch additions
-        allAdditions.forEach(({ square, key }) => {
-            const tid = setTimeout(() => {
-                if (this._destroyed || this._updateGeneration !== generation) return;
-                const newPiece = this.pieceService.convertPiece(key);
-                this.pieceService.addPieceOnSquare(
-                    square,
-                    newPiece,
-                    true,
-                    this._createDragFunction.bind(this),
-                    onAnimationComplete
-                );
-            }, animationIndex * animationDelay);
-            this._animationTimeouts.push(tid);
-            animationIndex++;
-        });
-    }
-
-    /**
-     * Creates a drag function for a piece
-     * @private
-     * @param {Square} square - Square containing the piece
-     * @param {Piece} piece - Piece to create drag function for
-     * @returns {Function} Drag function
-     */
-    _createDragFunction(square, piece) {
-        return this.eventService.createDragFunction(
-            square,
-            piece,
-            this.config.onDragStart,
-            this.config.onDragMove,
-            this.config.onDrop,
-            this._onSnapback.bind(this),
-            this._onMove.bind(this),
-            this._onRemove.bind(this)
-        );
-    }
-
-    /**
-     * Handles snapback animation
-     * @private
-     * @param {Square} square - Square containing the piece
-     * @param {Piece} piece - Piece to snapback
-     */
-    _onSnapback(square, piece) {
-        this.pieceService.snapbackPiece(square, this.config.snapbackAnimation);
-        this.config.onSnapbackEnd(square, piece);
-    }
-
-    /**
-     * Handles piece removal
-     * @private
-     * @param {Square} square - Square containing the piece to remove
-     */
-    _onRemove(square) {
-        this.pieceService.removePieceFromSquare(square, true);
-        this.positionService.getGame().remove(square.id);
-        this._undoneMoves = [];
-        this._updateBoardPieces(true);
-    }
-
-    /**
-     * Clears all visual state (selections, hints, highlights)
-     * @private
-     */
-    _clearVisualState() {
-        this.boardService.applyToAllSquares('deselect');
-        this.boardService.applyToAllSquares('removeHint');
-        this.boardService.applyToAllSquares('dehighlight');
-        this.eventService.setClicked(null);
+        this.accessibilityService.refresh();
     }
 
     // -------------------
-    // Public API Methods (Refactored)
+    // Methods
     // -------------------
 
     // --- POSITION & STATE ---
@@ -9301,20 +6718,12 @@ let Chessboard$1 = class Chessboard {
      * @returns {boolean}
      */
     setPosition(position, opts = {}) {
-        const animate = opts.animate !== undefined ? opts.animate : true;
-        // Remove highlights and selections
-        if (this.boardService && this.boardService.applyToAllSquares) {
-            this.boardService.applyToAllSquares('removeHint');
-            this.boardService.applyToAllSquares('deselect');
-            this.boardService.applyToAllSquares('unmoved');
-        }
-        if (this.positionService && this.positionService.setGame) {
-            this.positionService.setGame(position);
-        }
+        this.positionService.setGame(position);
         this._undoneMoves = [];
-        if (this._updateBoardPieces) {
-            this._updateBoardPieces(animate, true);
-        }
+        this.cancelPremove();
+        this._clearVisualState();
+        this._markMove();
+        this._updateBoardPieces(opts.animate !== false, true);
         return true;
     }
     /**
@@ -9337,19 +6746,12 @@ let Chessboard$1 = class Chessboard {
      * @returns {boolean}
      */
     clear(opts = {}) {
-        const animate = opts.animate !== undefined ? opts.animate : true;
-        if (!this.positionService || !this.positionService.getGame()) {
-            return false;
-        }
-        if (this._clearVisualState) this._clearVisualState();
-
-        // Clear the game state
         this.positionService.getGame().clear();
         this._undoneMoves = [];
-
-        // Let _updateBoardPieces handle removal (no manual loop to avoid race conditions)
-        this._updateBoardPieces(animate, true);
-
+        this.cancelPremove();
+        this._clearVisualState();
+        this._markMove();
+        this._updateBoardPieces(opts.animate !== false, true);
         return true;
     }
 
@@ -9362,12 +6764,13 @@ let Chessboard$1 = class Chessboard {
      */
     undoMove(opts = {}) {
         const undone = this.positionService.getGame().undo();
-        if (undone) {
-            this._undoneMoves.push(undone);
-            this._updateBoardPieces(opts.animate !== false);
-            return undone;
-        }
-        return null;
+        if (!undone) return null;
+        this._undoneMoves.push(undone);
+        this.cancelPremove();
+        this._markMove();
+        this._updateBoardPieces(opts.animate !== false, false, { from: undone.to, to: undone.from });
+        this.accessibilityService.say(this.accessibilityService.labels.undone);
+        return undone;
     }
     /**
      * Redo last undone move
@@ -9376,15 +6779,8 @@ let Chessboard$1 = class Chessboard {
      * @returns {boolean}
      */
     redoMove(opts = {}) {
-        if (this._undoneMoves && this._undoneMoves.length > 0) {
-            const move = this._undoneMoves.pop();
-            const moveObj = { from: move.from, to: move.to };
-            if (move.promotion) moveObj.promotion = move.promotion;
-            const result = this.positionService.getGame().move(moveObj);
-            this._updateBoardPieces(opts.animate !== false);
-            return result;
-        }
-        return false;
+        const { from, to, promotion } = this._undoneMoves.pop() || {};
+        return from ? this._play({ from, to, ...(promotion && { promotion }) }, opts.animate !== false) : false;
     }
     /**
      * Move a piece from one square to another
@@ -9405,12 +6801,28 @@ let Chessboard$1 = class Chessboard {
         const moveObj = { from, to };
         if (promotion) moveObj.promotion = promotion;
 
-        const result = this.positionService.getGame().move(moveObj);
-        if (result) {
-            this._undoneMoves = [];
-            this._updateBoardPieces(animate);
+        const undone = this._undoneMoves;
+        this._undoneMoves = [];
+        try {
+            return this._play(moveObj, animate);
+        } catch (error) {
+            // Nothing was played, so what was taken back can still be played again
+            this._undoneMoves = undone;
+            throw error;
         }
-        return result || false;
+    }
+
+    /**
+     * Plays a move from code
+     * @private
+     * @returns {Object} The move of chess.js. An illegal one throws
+     */
+    _play(moveObj, animate) {
+        const move = this.positionService.getGame().move(moveObj);
+        this._markMove(move);
+        this._updateBoardPieces(animate, false, move);
+        this._sayMove(move);
+        return move;
     }
 
     /**
@@ -9443,40 +6855,15 @@ let Chessboard$1 = class Chessboard {
      * @returns {boolean}
      */
     putPiece(piece, square, opts = {}) {
-        const animate = opts.animate !== undefined ? opts.animate : true;
-        let pieceStr = piece;
-        if (typeof piece === 'object' && piece.type && piece.color) {
-            pieceStr = (piece.color + piece.type).toLowerCase();
-        } else if (typeof piece === 'string' && piece.length === 2) {
-            // Accetta sia 'wq' che 'qw', normalizza a 'wq'
-            const a = piece[0].toLowerCase();
-            const b = piece[1].toLowerCase();
-            const types = 'kqrbnp';
-            const colors = 'wb';
-            if (types.includes(a) && colors.includes(b)) {
-                pieceStr = b + a;
-            } else if (colors.includes(a) && types.includes(b)) {
-                pieceStr = a + b;
-            } else {
-                throw new Error(`[putPiece] Invalid piece: ${piece}`);
-            }
+        const name = String(piece && typeof piece === 'object' ? `${piece.color}${piece.type}` : piece).toLowerCase();
+        if (!this.validationService.isValidSquare(square)) throw new Error(`[putPiece] Invalid square: ${square}`);
+        if (!this.validationService.isValidPiece(name)) throw new Error(`[putPiece] Invalid piece: ${name}`);
+        const { type, color } = this.pieceService.convertPiece(name);
+        if (!this.positionService.getGame().put({ type, color }, square)) {
+            throw new Error(`[putPiece] The board cannot take a ${name} on ${square}`);
         }
-        const validSquare = this.validationService.isValidSquare(square);
-        const validPiece = this.validationService.isValidPiece(pieceStr);
-        if (!validSquare) throw new Error(`[putPiece] Invalid square: ${square}`);
-        if (!validPiece) throw new Error(`[putPiece] Invalid piece: ${pieceStr}`);
-        if (!this.positionService || !this.positionService.getGame()) {
-            throw new Error('[putPiece] No positionService or game');
-        }
-        const pieceObj = this.pieceService.convertPiece(pieceStr);
-        const squareObj = this.boardService.getSquare(square);
-        if (!squareObj) throw new Error(`[putPiece] Square not found: ${square}`);
-        const chessJsPiece = { type: pieceObj.type, color: pieceObj.color };
-        const game = this.positionService.getGame();
-        const result = game.put(chessJsPiece, square);
-        if (!result) throw new Error(`[putPiece] Game.put failed for ${pieceStr} on ${square}`);
         this._undoneMoves = [];
-        this._updateBoardPieces(animate, true);
+        this._updateBoardPieces(opts.animate !== false, true);
         return true;
     }
     /**
@@ -9512,33 +6899,19 @@ let Chessboard$1 = class Chessboard {
     flipBoard(opts = {}) {
         const flipMode = opts.mode || this.config.flipMode || 'visual';
 
-        // Update internal orientation state
-        if (this.coordinateService && this.coordinateService.flipOrientation) {
-            this.coordinateService.flipOrientation();
-        }
+        this.coordinateService.flipOrientation();
+        this._turn(flipMode, opts.animate !== false);
+    }
 
-        const boardElement = this.boardService.element;
-        const isFlipped = this.coordinateService.getOrientation() === 'b';
-
-        switch (flipMode) {
-            case 'visual':
-                // CSS flexbox flip - instant, no piece animation needed
-                this._flipVisual(boardElement, isFlipped);
-                break;
-
-            case 'animate':
-                // Animate pieces to mirrored positions
-                this._flipAnimate(opts.animate !== false);
-                break;
-
-            case 'none':
-                // No visual change - only internal orientation updated
-                // Useful for programmatic orientation without visual feedback
-                break;
-
-            default:
-                this._flipVisual(boardElement, isFlipped);
-        }
+    /**
+     * Turns the drawing to the side of the orientation
+     * @private
+     */
+    _turn(mode, animate) {
+        if (mode === 'none') return;
+        if (mode === 'animate') this._flipAnimate(animate);
+        else this._flipVisual(this.boardService.element, this.coordinateService.getOrientation() === 'b');
+        this.shapeService.draw();
     }
 
     /**
@@ -9548,13 +6921,7 @@ let Chessboard$1 = class Chessboard {
      * @param {boolean} isFlipped - Whether board should be flipped
      */
     _flipVisual(boardElement, isFlipped) {
-        if (!boardElement) return;
-
-        if (isFlipped) {
-            boardElement.classList.add('flipped');
-        } else {
-            boardElement.classList.remove('flipped');
-        }
+        boardElement?.classList.toggle('flipped', isFlipped);
     }
 
     /**
@@ -9564,64 +6931,21 @@ let Chessboard$1 = class Chessboard {
      * @param {boolean} animate - Whether to animate the movement
      */
     _flipAnimate(animate) {
-        const boardElement = this.boardService.element;
-        if (!boardElement) return;
+        const { element } = this.boardService;
+        const turned = this.coordinateService.getOrientation() === 'b';
+        if (element.classList.contains('flipped') === turned) return;
+        this.pieceService.finish();
+        this._flipVisual(element, turned);
+        if (!animate || prefersStillness()) return;
 
-        const squares = this.boardService.getAllSquares();
-
-        // FIRST: Record current visual position of every piece
-        const pieceRects = {};
-        for (const [id, square] of Object.entries(squares)) {
-            if (square.piece && square.piece.element) {
-                pieceRects[id] = square.piece.element.getBoundingClientRect();
-            }
-        }
-
-        // LAST: Apply CSS flip (instant) - same as visual mode
-        const isFlipped = this.coordinateService.getOrientation() === 'b';
-        this._flipVisual(boardElement, isFlipped);
-
-        if (!animate || Object.keys(pieceRects).length === 0) return;
-
-        // INVERT + PLAY: Animate each piece from old position to new
-        const duration = this.config.moveTime || 200;
-        const easing = 'cubic-bezier(0.33, 1, 0.68, 1)';
-
-        for (const [id, oldRect] of Object.entries(pieceRects)) {
-            const square = squares[id];
-            if (!square || !square.piece || !square.piece.element) continue;
-
-            const piece = square.piece;
-            const newRect = piece.element.getBoundingClientRect();
-            const dx = oldRect.left - newRect.left;
-            const dy = oldRect.top - newRect.top;
-
-            if (Math.abs(dx) < 1 && Math.abs(dy) < 1) continue;
-
-            if (piece.element.animate) {
-                const anim = piece.element.animate([
-                    { transform: `translate(${dx}px, ${dy}px)` },
-                    { transform: 'translate(0, 0)' }
-                ], { duration, easing, fill: 'forwards' });
-                anim.onfinish = () => {
-                    anim.cancel();
-                    if (piece.element) piece.element.style.transform = '';
-                };
-            } else {
-                // setTimeout fallback for jsdom / older browsers
-                piece.element.style.transform = `translate(${dx}px, ${dy}px)`;
-                setTimeout(() => {
-                    if (!piece.element) return;
-                    piece.element.style.transition = `transform ${duration}ms`;
-                    piece.element.style.transform = 'translate(0, 0)';
-                    setTimeout(() => {
-                        if (!piece.element) return;
-                        piece.element.style.transition = '';
-                        piece.element.style.transform = '';
-                    }, duration);
-                }, 0);
-            }
-        }
+        // Each piece starts from where it was: the same square, seen from the other side
+        const side = element.offsetWidth / 8;
+        const towards = turned ? 1 : -1;
+        this.boardService.list().forEach(({ piece, row, col }) => {
+            if (!piece) return;
+            const [dx, dy] = [(2 * col - 9) * side * towards, (9 - 2 * row) * side * towards];
+            play(piece.element, travel('slide', dx, dy), this.config.moveTime);
+        });
     }
 
     /**
@@ -9813,28 +7137,13 @@ let Chessboard$1 = class Chessboard {
      * @param {string} [opts.mode] - Override flip mode ('visual', 'animate', 'none')
      */
     setOrientation(color, opts = {}) {
+        color = { white: 'w', black: 'b' }[color] || color;
         if (this.validationService.isValidOrientation(color)) {
             const currentOrientation = this.coordinateService.getOrientation();
             if (currentOrientation !== color) {
                 this.coordinateService.setOrientation(color);
 
-                const flipMode = opts.mode || this.config.flipMode || 'visual';
-                const boardElement = this.boardService.element;
-                const isFlipped = color === 'b';
-
-                switch (flipMode) {
-                    case 'visual':
-                        this._flipVisual(boardElement, isFlipped);
-                        break;
-                    case 'animate':
-                        this._flipAnimate(opts.animate !== false);
-                        break;
-                    case 'none':
-                        // No visual change
-                        break;
-                    default:
-                        this._flipVisual(boardElement, isFlipped);
-                }
+                this._turn(opts.mode || this.config.flipMode || 'visual', opts.animate !== false);
             }
         }
         return this.coordinateService.getOrientation();
@@ -9849,18 +7158,11 @@ let Chessboard$1 = class Chessboard {
      * @param {number|string} size
      */
     resizeBoard(size) {
-        if (size === 'auto') {
-            this.config.size = 'auto';
-            this.boardService.resize('auto');
-            this._updateBoardPieces(false);
-            return true;
-        }
-        if (typeof size !== 'number' || size < 50 || size > 3000) {
+        if (size !== 'auto' && (typeof size !== 'number' || size < 50 || size > 3000)) {
             throw new Error(`[resizeBoard] Invalid size: ${size}`);
         }
         this.config.size = size;
-        document.documentElement.style.setProperty('--dimBoard', `${size}px`);
-        this._updateBoardPieces(false);
+        this.boardService.resize(size);
         return true;
     }
 
@@ -9878,6 +7180,16 @@ let Chessboard$1 = class Chessboard {
      */
     dehighlight(square) {
         this.boardService.getSquare(square)?.dehighlight();
+    }
+
+    /**
+     * The arrows and circles over the board
+     * @param {{ from: string, to?: string, color?: string }[]} [shapes] - Takes the place of the ones there are. A circle has no `to`
+     * @returns {{ from: string, to?: string, color: string }[]} The ones there are
+     */
+    shapes(shapes) {
+        if (shapes !== undefined) this.shapeService.set(shapes);
+        return this.shapeService.get();
     }
 
     // --- GAME INFO ---
@@ -9929,37 +7241,17 @@ let Chessboard$1 = class Chessboard {
      * Destroy the board and cleanup
      */
     destroy() {
+        if (this._destroyed) return;
         this._destroyed = true;
-
-        // Remove all event listeners
-        if (this.eventService) {
-            this.eventService.removeAllListeners();
-            this.eventService.destroy();
-        }
-
-        // Clear all timeouts
-        if (this._updateTimeout) {
-            clearTimeout(this._updateTimeout);
-            this._updateTimeout = null;
-        }
-
-        // Clear all animation timeouts
-        if (this._animationTimeouts) {
-            this._animationTimeouts.forEach(tid => clearTimeout(tid));
-            this._animationTimeouts = [];
-        }
-
-        // Destroy services
-        if (this.moveService) this.moveService.destroy();
-        if (this.animationService && this.animationService.destroy) this.animationService.destroy();
-        if (this.pieceService && this.pieceService.destroy) this.pieceService.destroy();
-        if (this.boardService && this.boardService.destroy) this.boardService.destroy();
-        if (this.positionService && this.positionService.destroy) this.positionService.destroy();
-        if (this.coordinateService && this.coordinateService.destroy) this.coordinateService.destroy();
-        if (this.validationService) this.validationService.destroy();
-        if (this.config && this.config.destroy) this.config.destroy();
-
-        // Clear references
+        this.eventService.destroy();
+        this.pieceService.destroy();
+        this.moveService.destroy();
+        this.shapeService.destroy();
+        this.accessibilityService.destroy();
+        this.boardService.destroy();
+        this.positionService.destroy();
+        this.validationService.destroy();
+        this.config.destroy();
         this._cleanup();
     }
     /**
@@ -9978,14 +7270,12 @@ let Chessboard$1 = class Chessboard {
      * Alias for clear (deprecated)
      */
     clearBoard(animate = true) {
-        this._updateBoardPieces(animate);
         return this.clear({ animate });
     }
     /**
      * Alias for reset (deprecated)
      */
     start(animate = true) {
-        this._updateBoardPieces(animate);
         return this.reset({ animate });
     }
 
@@ -9993,7 +7283,6 @@ let Chessboard$1 = class Chessboard {
      * Alias for flipBoard (for backward compatibility)
      */
     flip(opts = {}) {
-        this._updateBoardPieces(opts.animate !== false);
         return this.flipBoard(opts);
     }
 
@@ -10015,32 +7304,14 @@ let Chessboard$1 = class Chessboard {
      * @param {boolean} [animate=true] - Whether to animate
      * @returns {boolean} True if undo was successful
      */
-    undo(animate = true) {
-        const undone = this.positionService.getGame().undo();
-        if (undone) {
-            this._undoneMoves.push(undone);
-            this._updateBoardPieces(animate);
-            return undone;
-        }
-        return null;
-    }
+    undo(animate = true) { return this.undoMove({ animate }); }
 
     /**
      * Redoes the last undone move
      * @param {boolean} [animate=true] - Whether to animate
-     * @returns {boolean} True if redo was successful
+     * @returns {Object|boolean} The move, or false when there is none
      */
-    redo(animate = true) {
-        if (this._undoneMoves && this._undoneMoves.length > 0) {
-            const move = this._undoneMoves.pop();
-            const moveObj = { from: move.from, to: move.to };
-            if (move.promotion) moveObj.promotion = move.promotion;
-            const result = this.positionService.getGame().move(moveObj);
-            this._updateBoardPieces(animate);
-            return result;
-        }
-        return false;
-    }
+    redo(animate = true) { return this.redoMove({ animate }); }
 
     /**
      * Gets the game history
@@ -10189,8 +7460,9 @@ let Chessboard$1 = class Chessboard {
         const { animate = true, ...pgnOptions } = typeof options === 'boolean' ? { animate: options } : options;
         this.positionService.getGame().loadPgn(pgn, pgnOptions);
         this._undoneMoves = [];
+        this.cancelPremove();
         this._clearVisualState();
-        this.boardService.applyToAllSquares('unmoved');
+        this._markMove();
         this._updateBoardPieces(animate, true);
         return true;
     }
@@ -10217,14 +7489,23 @@ let Chessboard$1 = class Chessboard {
         if (orientation !== undefined) {
             this.setOrientation(orientation);
         }
+        this.boardService.paint();
         if (rest.position !== undefined) {
             this.setPosition(rest.position);
         }
         if (rest.piecesPath !== undefined) {
             // The pieces on the board still show the old drawings
-            Object.values(this.boardService.getAllSquares()).forEach(square => square.forceRemoveAllPieces());
+            this.pieceService.finish();
+            this.boardService.applyToAllSquares('forceRemoveAllPieces');
             this._updateBoardPieces(false, true);
         }
+        if (!this.config.premove || rest.movableColors !== undefined) {
+            this.cancelPremove();
+        }
+        // What was selected may no longer be there to move
+        this._markMove();
+        this.accessibilityService.build();
+        this._settle();
     }
 
     /**
@@ -10261,10 +7542,8 @@ let Chessboard$1 = class Chessboard {
         return this.config.simultaneousAnimationDelay;
     }
 
-    // Additional API methods would be added here following the same pattern
-    // This is a good starting point for the refactored architecture
+    // --- Shorter and older names ---
 
-    // Ensure all public API methods from README are present and routed
     insert(square, piece) { return this.putPiece(piece, square); }
     get(square) { return this.getPiece(square); }
     // Note: position() is defined above at line ~1684 with getter/setter functionality
@@ -10276,7 +7555,7 @@ let Chessboard$1 = class Chessboard {
     getCastlingRights(color) { return this.positionService.getGame().getCastlingRights(color); }
     getComment() { return this.positionService.getGame().getComment(); }
     getComments() { return this.positionService.getGame().getComments(); }
-    lastMove() { return this.positionService.getGame().lastMove(); }
+    lastMove() { return this.positionService.lastMove(); }
     moveNumber() { return this.positionService.getGame().moveNumber(); }
     moves(options = {}) { return this.positionService.getGame().moves(options); }
     squareColor(squareId) { return this.boardService.getSquare(squareId).isWhite() ? 'light' : 'dark'; }
@@ -10285,48 +7564,14 @@ let Chessboard$1 = class Chessboard {
     isStalemate() { return this.positionService.getGame().isStalemate(); }
     isThreefoldRepetition() { return this.positionService.getGame().isThreefoldRepetition(); }
     load(fen, options = {}, animation = true) { return this.setPosition(fen, { ...options, animate: animation }); }
-    put(pieceId, squareId, animation = true) {
-        let pieceObj = null;
-        // Helper to normalize string like 'wQ', 'Qw', 'Wq', 'qw', etc.
-        function parsePieceString(str) {
-            if (typeof str !== 'string' || str.length !== 2) return null;
-            const a = str[0].toLowerCase();
-            const b = str[1].toLowerCase();
-            const types = 'kqrbnp';
-            const colors = 'wb';
-            if (types.includes(a) && colors.includes(b)) {
-                return { type: a, color: b };
-            } else if (colors.includes(a) && types.includes(b)) {
-                return { type: b, color: a };
-            }
-            return null;
-        }
-        if (typeof pieceId === 'string') {
-            pieceObj = parsePieceString(pieceId);
-            if (!pieceObj) {
-                console.error(`[put] Invalid piece string: '${pieceId}'. Use e.g. 'wQ', 'Qw', 'bK', 'kb'`);
-                return false;
-            }
-        } else if (typeof pieceId === 'object' && pieceId.type && pieceId.color) {
-            const type = String(pieceId.type).toLowerCase();
-            const color = String(pieceId.color).toLowerCase();
-            if ('kqrbnp'.includes(type) && 'wb'.includes(color)) {
-                pieceObj = { type, color };
-            } else {
-                console.error(`[put] Invalid piece object: {type: '${pieceId.type}', color: '${pieceId.color}'}`);
-                return false;
-            }
-        } else {
-            console.error('[put] Invalid pieceId:', pieceId);
+    /** Like putPiece(), but answers false where that throws */
+    put(piece, square, animation = true) {
+        try {
+            return this.putPiece(piece, square, { animate: animation });
+        } catch (error) {
+            console.error(error.message);
             return false;
         }
-        if (typeof squareId !== 'string' || squareId.length !== 2) {
-            console.error('[put] Invalid squareId:', squareId);
-            return false;
-        }
-        // Call the internal putPiece method
-        const result = this.putPiece(pieceObj, squareId, { animate: animation });
-        return result;
     }
     remove(squareId, animation = true) { return this.removePiece(squareId, { animate: animation }); }
     removeComment() { return this.positionService.getGame().removeComment(); }
@@ -10335,7 +7580,7 @@ let Chessboard$1 = class Chessboard {
     setCastlingRights(color, rights) { return this.positionService.getGame().setCastlingRights(color, rights); }
     setComment(comment) { return this.positionService.getGame().setComment(comment); }
     setHeader(key, value) { return this.positionService.getGame().setHeader(key, value); }
-    validateFen(fen) { return this.positionService.getGame().validateFen(fen); }
+    validateFen(fen) { return validateFen(fen); }
 
     highlightSquare(square) { return this.highlight(square); }
     dehighlightSquare(square) { return this.dehighlight(square); }
@@ -10361,8 +7606,6 @@ class ChessboardFactory {
     constructor() {
         this.instances = new Map();
         this.validationService = new ValidationService();
-        this.performanceMonitor = new PerformanceMonitor();
-        this.logger = logger.child('ChessboardFactory');
         
         // Default configuration templates
         this.templates = new Map();
@@ -10437,7 +7680,6 @@ class ChessboardFactory {
      * @throws {ConfigurationError} If configuration is invalid
      */
     create(containerId, config = {}, template = null) {
-        this.performanceMonitor.startMeasure('chessboard-creation');
         
         try {
             // Validate container ID
@@ -10456,10 +7698,9 @@ class ChessboardFactory {
             if (template) {
                 const templateConfig = this.templates.get(template);
                 if (!templateConfig) {
-                    this.logger.warn(`Template "${template}" not found, using default configuration`);
+                    console.warn(`Template "${template}" not found, using default configuration`);
                 } else {
                     finalConfig = { ...templateConfig, ...config };
-                    this.logger.info(`Using template "${template}" for chessboard creation`);
                 }
             }
 
@@ -10468,6 +7709,9 @@ class ChessboardFactory {
 
             // Validate configuration
             this.validationService.validateConfig(finalConfig);
+
+            // One board for each element
+            if (this.instances.has(containerId)) this.destroy(containerId);
 
             // Create chessboard instance
             const chessboard = new Chessboard$1(finalConfig);
@@ -10481,16 +7725,9 @@ class ChessboardFactory {
                 container
             });
 
-            this.performanceMonitor.endMeasure('chessboard-creation');
-            this.logger.info(`Created chessboard instance for container: ${containerId}`, {
-                template,
-                configKeys: Object.keys(finalConfig)
-            });
-
             return chessboard;
         } catch (error) {
-            this.performanceMonitor.endMeasure('chessboard-creation');
-            this.logger.error('Failed to create chessboard instance', { containerId, error });
+            console.error('Failed to create chessboard instance', { containerId, error });
             throw error;
         }
     }
@@ -10543,7 +7780,7 @@ class ChessboardFactory {
     destroy(containerId) {
         const instance = this.instances.get(containerId);
         if (!instance) {
-            this.logger.warn(`Instance not found for destruction: ${containerId}`);
+            console.warn(`Instance not found for destruction: ${containerId}`);
             return false;
         }
 
@@ -10553,11 +7790,9 @@ class ChessboardFactory {
             
             // Remove from instances map
             this.instances.delete(containerId);
-            
-            this.logger.info(`Destroyed chessboard instance: ${containerId}`);
             return true;
         } catch (error) {
-            this.logger.error(`Failed to destroy chessboard instance: ${containerId}`, { error });
+            console.error(`Failed to destroy chessboard instance: ${containerId}`, { error });
             return false;
         }
     }
@@ -10566,16 +7801,7 @@ class ChessboardFactory {
      * Destroys all chessboard instances
      */
     destroyAll() {
-        const containerIds = Array.from(this.instances.keys());
-        let destroyed = 0;
-
-        for (const containerId of containerIds) {
-            if (this.destroy(containerId)) {
-                destroyed++;
-            }
-        }
-
-        this.logger.info(`Destroyed ${destroyed} chessboard instances`);
+        Array.from(this.instances.keys()).forEach((containerId) => this.destroy(containerId));
     }
 
     /**
@@ -10604,10 +7830,9 @@ class ChessboardFactory {
         }
 
         // Validate template configuration
-        this.validationService.validateConfig(config);
+        this.validationService.validateConfig({ ...config, id: 'template' });
 
         this.templates.set(name, { ...config });
-        this.logger.info(`Registered template: ${name}`, { configKeys: Object.keys(config) });
     }
 
     /**
@@ -10616,11 +7841,7 @@ class ChessboardFactory {
      * @returns {boolean} True if template was removed, false if not found
      */
     removeTemplate(name) {
-        const removed = this.templates.delete(name);
-        if (removed) {
-            this.logger.info(`Removed template: ${name}`);
-        }
-        return removed;
+        return this.templates.delete(name);
     }
 
     /**
@@ -10657,12 +7878,12 @@ class ChessboardFactory {
                 instances.push({ containerId, instance, success: true });
             } catch (error) {
                 errors.push({ containerId: config.containerId, error, success: false });
-                this.logger.error(`Failed to create instance for ${config.containerId}`, { error });
+                console.error(`Failed to create instance for ${config.containerId}`, { error });
             }
         }
 
         if (errors.length > 0) {
-            this.logger.warn(`Failed to create ${errors.length} out of ${configurations.length} instances`);
+            console.warn(`Failed to create ${errors.length} out of ${configurations.length} instances`);
         }
 
         return { instances, errors };
@@ -10676,7 +7897,7 @@ class ChessboardFactory {
         const stats = {
             activeInstances: this.instances.size,
             availableTemplates: this.templates.size,
-            performance: this.performanceMonitor.getMetrics(),
+            performance: {},
             validation: this.validationService.getCacheStats()
         };
 
@@ -10689,7 +7910,6 @@ class ChessboardFactory {
     dispose() {
         this.destroyAll();
         this.validationService.destroy();
-        this.performanceMonitor.destroy();
         this.templates.clear();
     }
 }
@@ -10731,68 +7951,31 @@ function createChessboardFromTemplate(containerId, templateName, overrides = {})
 
 
 /**
- * Main Chessboard factory function for backward compatibility
- * Supports both legacy and modern calling conventions
- * @param {string|Object} containerElm - Container element ID or configuration object
- * @param {Object} [config={}] - Configuration options (when first param is string)
- * @returns {ChessboardClass} Chessboard instance
+ * The two ways to make a board: with the options, or with the element and the options
+ * @param {Object|string|HTMLElement} target - The options, an id, or the element
+ * @param {Object} [config]
+ * @returns {Object} The options
  */
-function Chessboard(containerElm, config = {}) {
-    const factoryLogger = logger.child('ChessboardFactory');
-
-    try {
-        // If first parameter is an object, treat it as config
-        if (typeof containerElm === 'object' && containerElm !== null) {
-            factoryLogger.debug('Creating chessboard with config object');
-            return new Chessboard$1(containerElm);
-        }
-
-        // Otherwise, treat first parameter as element ID
-        if (typeof containerElm === 'string') {
-            factoryLogger.debug('Creating chessboard with element ID', { elementId: containerElm });
-            const fullConfig = { ...config, id: containerElm };
-            return new Chessboard$1(fullConfig);
-        }
-
-        throw new Error('Invalid parameters: first parameter must be string or object');
-    } catch (error) {
-        factoryLogger.error('Failed to create chessboard instance', { error });
-        throw error;
-    }
+function optionsOf(target, config = {}) {
+    if (typeof target === 'string' || target?.nodeType === 1) return { ...config, id: target };
+    if (typeof target === 'object' && target !== null) return target;
+    throw new Error('Invalid parameters: the first must be the options, an id or an element');
 }
 
 /**
- * Wrapper class that handles both calling conventions
- * Provides enhanced error handling and logging
- * @class
- * @extends ChessboardClass
+ * Makes a board, with `new` or without
+ * @param {Object|string|HTMLElement} target - The options, an id, or the element
+ * @param {Object} [config] - The options, when the first is not
+ * @returns {ChessboardClass}
  */
-class ChessboardWrapper extends Chessboard$1 {
-    /**
-     * Creates a new ChessboardWrapper instance
-     * @param {string|Object} containerElm - Container element ID or configuration object
-     * @param {Object} [config={}] - Configuration options
-     */
-    constructor(containerElm, config = {}) {
-        const instanceLogger = logger.child('ChessboardWrapper');
+function Chessboard(target, config) {
+    return new Chessboard$1(optionsOf(target, config));
+}
 
-        try {
-            // If first parameter is an object, treat it as config
-            if (typeof containerElm === 'object' && containerElm !== null) {
-                instanceLogger.debug('Initializing with config object');
-                super(containerElm);
-            } else if (typeof containerElm === 'string') {
-                // Otherwise, treat first parameter as element ID
-                instanceLogger.debug('Initializing with element ID', { elementId: containerElm });
-                const fullConfig = { ...config, id: containerElm };
-                super(fullConfig);
-            } else {
-                throw new Error('Invalid constructor parameters');
-            }
-        } catch (error) {
-            instanceLogger.error('Failed to initialize ChessboardWrapper', { error });
-            throw error;
-        }
+/** The same as a class, to extend */
+class ChessboardWrapper extends Chessboard$1 {
+    constructor(target, config) {
+        super(optionsOf(target, config));
     }
 }
 
@@ -10842,6 +8025,499 @@ Chessboard.Class = ChessboardWrapper;
 Chessboard.Chessboard = ChessboardWrapper;
 Chessboard.Config = ChessboardConfig;
 Chessboard.Factory = ChessboardFactory;
+
+/**
+ * Service for managing animations and transitions
+ * @module services/AnimationService
+ * @since 2.0.0
+ */
+
+/**
+ * Service responsible for coordinating animations and transitions
+ * @class
+ */
+class AnimationService {
+    /**
+     * Creates a new AnimationService instance
+     * @param {ChessboardConfig} config - Board configuration
+     */
+    constructor(config) {
+        this.config = config;
+        this.activeAnimations = new Map();
+        this.animationId = 0;
+    }
+
+    /**
+     * Creates a timing function for animations
+     * @param {string} [type='ease'] - Animation type
+     * @returns {Function} Timing function
+     */
+    createTimingFunction(type = 'ease') {
+        return (elapsed, duration) => {
+            const x = elapsed / duration;
+
+            switch (type) {
+                case 'linear':
+                    return x;
+                case 'ease':
+                    return (x ** 2) * (3 - 2 * x);
+                case 'ease-in':
+                    return x ** 2;
+                case 'ease-out':
+                    return -1 * (x - 1) ** 2 + 1;
+                case 'ease-in-out':
+                    return (x < 0.5) ? 2 * x ** 2 : 4 * x - 2 * x ** 2 - 1;
+                default:
+                    return x;
+            }
+        };
+    }
+
+    /**
+     * Animates an element with given properties
+     * @param {HTMLElement} element - Element to animate
+     * @param {Object} properties - Properties to animate
+     * @param {number} duration - Animation duration in milliseconds
+     * @param {string} [easing='ease'] - Easing function
+     * @param {Function} [callback] - Callback when animation completes
+     * @returns {number} Animation ID
+     */
+    animate(element, properties, duration, easing = 'ease', callback) {
+        const animationId = ++this.animationId;
+        const timingFunction = this.createTimingFunction(easing);
+        const startTime = performance.now();
+        const startValues = {};
+
+        // Store initial values
+        Object.keys(properties).forEach(prop => {
+            startValues[prop] = this._getInitialValue(element, prop);
+        });
+
+        const animate = (currentTime) => {
+            const elapsed = currentTime - startTime;
+            const progress = Math.min(elapsed / duration, 1);
+            const easedProgress = timingFunction(elapsed, duration);
+
+            // Apply animated values
+            Object.keys(properties).forEach(prop => {
+                const startValue = startValues[prop];
+                const endValue = properties[prop];
+                const currentValue = this._interpolateValue(startValue, endValue, easedProgress);
+                this._applyValue(element, prop, currentValue);
+            });
+
+            if (progress < 1 && this.activeAnimations.has(animationId)) {
+                requestAnimationFrame(animate);
+            } else {
+                this.activeAnimations.delete(animationId);
+                if (callback) callback();
+            }
+        };
+
+        this.activeAnimations.set(animationId, { element, animate, callback });
+        requestAnimationFrame(animate);
+
+        return animationId;
+    }
+
+    /**
+     * Cancels an animation
+     * @param {number} animationId - Animation ID to cancel
+     */
+    cancel(animationId) {
+        if (this.activeAnimations.has(animationId)) {
+            this.activeAnimations.delete(animationId);
+        }
+    }
+
+    /**
+     * Cancels all animations
+     */
+    cancelAll() {
+        this.activeAnimations.clear();
+    }
+
+    /**
+     * Gets initial value for a property
+     * @private
+     * @param {HTMLElement} element - Element
+     * @param {string} property - Property name
+     * @returns {number} Initial value
+     */
+    _getInitialValue(element, property) {
+        if (!element || !element.style) return 0;
+        switch (property) {
+            case 'opacity':
+                return parseFloat(getComputedStyle(element).opacity) || 1;
+            case 'left':
+                return parseFloat(element.style.left) || 0;
+            case 'top':
+                return parseFloat(element.style.top) || 0;
+            case 'scale':
+                return 1;
+            default:
+                return 0;
+        }
+    }
+
+    /**
+     * Interpolates between two values
+     * @private
+     * @param {number} start - Start value
+     * @param {number} end - End value
+     * @param {number} progress - Progress (0-1)
+     * @returns {number} Interpolated value
+     */
+    _interpolateValue(start, end, progress) {
+        return start + (end - start) * progress;
+    }
+
+    /**
+     * Applies animated value to element
+     * @private
+     * @param {HTMLElement} element - Element
+     * @param {string} property - Property name
+     * @param {number} value - Value to apply
+     */
+    _applyValue(element, property, value) {
+        if (!element || !element.style) return;
+        switch (property) {
+            case 'opacity':
+                element.style.opacity = value;
+                break;
+            case 'left':
+                element.style.left = value + 'px';
+                break;
+            case 'top':
+                element.style.top = value + 'px';
+                break;
+            case 'scale':
+                element.style.transform = `scale(${value})`;
+                break;
+            default:
+                element.style[property] = value;
+        }
+    }
+
+    /**
+     * Cleans up resources
+     */
+    destroy() {
+        this.cancelAll();
+    }
+}
+
+/**
+ * Performance utilities for smooth interactions and monitoring
+ * @module utils/performance
+ * @since 2.0.0
+ */
+
+/**
+ * Performance monitoring class for measuring and tracking performance metrics
+ * @class
+ */
+class PerformanceMonitor {
+    /**
+     * Creates a new PerformanceMonitor instance
+     */
+    constructor() {
+        this.metrics = new Map();
+        this.observers = new Map();
+        this.isEnabled = typeof performance !== 'undefined' && performance.mark;
+        
+        if (this.isEnabled) {
+            this._setupObservers();
+        }
+    }
+    
+    /**
+     * Sets up performance observers for automatic metrics collection
+     * @private
+     */
+    _setupObservers() {
+        try {
+            // Performance Observer for paint metrics
+            if (typeof PerformanceObserver !== 'undefined') {
+                const paintObserver = new PerformanceObserver((list) => {
+                    for (const entry of list.getEntries()) {
+                        this.recordMetric(entry.name, entry.startTime);
+                    }
+                });
+                
+                paintObserver.observe({ entryTypes: ['paint'] });
+                this.observers.set('paint', paintObserver);
+            }
+        } catch (error) {
+            console.warn('Performance observers not available:', error.message);
+        }
+    }
+    
+    /**
+     * Starts measuring performance for a given operation
+     * @param {string} name - Name of the operation
+     */
+    startMeasure(name) {
+        if (!this.isEnabled) return;
+        
+        try {
+            performance.mark(`${name}-start`);
+        } catch (error) {
+            console.warn(`Failed to start performance measure for ${name}:`, error.message);
+        }
+    }
+    
+    /**
+     * Ends measuring performance for a given operation
+     * @param {string} name - Name of the operation
+     * @returns {number} Duration in milliseconds
+     */
+    endMeasure(name) {
+        if (!this.isEnabled) return 0;
+        
+        try {
+            performance.mark(`${name}-end`);
+            const measure = performance.measure(name, `${name}-start`, `${name}-end`);
+            
+            this.recordMetric(name, measure.duration);
+            
+            // Clean up marks
+            performance.clearMarks(`${name}-start`);
+            performance.clearMarks(`${name}-end`);
+            performance.clearMeasures(name);
+            
+            return measure.duration;
+        } catch (error) {
+            console.warn(`Failed to end performance measure for ${name}:`, error.message);
+            return 0;
+        }
+    }
+    
+    /**
+     * Records a metric value
+     * @param {string} name - Metric name
+     * @param {number} value - Metric value
+     */
+    recordMetric(name, value) {
+        if (!this.metrics.has(name)) {
+            this.metrics.set(name, {
+                count: 0,
+                total: 0,
+                min: Infinity,
+                max: -Infinity,
+                values: []
+            });
+        }
+        
+        const metric = this.metrics.get(name);
+        metric.count++;
+        metric.total += value;
+        metric.min = Math.min(metric.min, value);
+        metric.max = Math.max(metric.max, value);
+        metric.values.push(value);
+        
+        // Keep only last 100 values to prevent memory leaks
+        if (metric.values.length > 100) {
+            metric.values.shift();
+        }
+    }
+    
+    /**
+     * Gets metrics summary
+     * @returns {Object} Metrics summary
+     */
+    getMetrics() {
+        const summary = {};
+        
+        for (const [name, metric] of this.metrics) {
+            summary[name] = {
+                count: metric.count,
+                average: metric.total / metric.count,
+                min: metric.min,
+                max: metric.max,
+                total: metric.total,
+                p95: this._calculatePercentile(metric.values, 95),
+                p99: this._calculatePercentile(metric.values, 99)
+            };
+        }
+        
+        return summary;
+    }
+    
+    /**
+     * Calculates percentile for a set of values
+     * @private
+     * @param {Array<number>} values - Array of values
+     * @param {number} percentile - Percentile to calculate (0-100)
+     * @returns {number} Percentile value
+     */
+    _calculatePercentile(values, percentile) {
+        if (values.length === 0) return 0;
+        
+        const sorted = [...values].sort((a, b) => a - b);
+        const index = Math.ceil((percentile / 100) * sorted.length) - 1;
+        return sorted[Math.max(0, index)];
+    }
+    
+    /**
+     * Clears all metrics
+     */
+    clearMetrics() {
+        this.metrics.clear();
+    }
+    
+    /**
+     * Destroys the performance monitor and cleans up resources
+     */
+    destroy() {
+        // Disconnect observers
+        for (const observer of this.observers.values()) {
+            if (observer && typeof observer.disconnect === 'function') {
+                observer.disconnect();
+            }
+        }
+        
+        this.observers.clear();
+        this.metrics.clear();
+    }
+}
+
+/**
+ * Throttle function to limit how often a function can be called
+ * @param {Function} func - Function to throttle
+ * @param {number} limit - Time limit in milliseconds
+ * @returns {Function} Throttled function
+ */
+function throttle(func, limit) {
+    let inThrottle;
+    return function(...args) {
+        const context = this;
+        if (!inThrottle) {
+            func.apply(context, args);
+            inThrottle = true;
+            setTimeout(() => inThrottle = false, limit);
+        }
+    };
+}
+
+/**
+ * Debounce function to delay function execution
+ * @param {Function} func - Function to debounce
+ * @param {number} delay - Delay in milliseconds
+ * @returns {Function} Debounced function
+ */
+function debounce(func, delay) {
+    let timeoutId;
+    return function(...args) {
+        const context = this;
+        clearTimeout(timeoutId);
+        timeoutId = setTimeout(() => func.apply(context, args), delay);
+    };
+}
+
+/**
+ * Request animation frame throttle for smooth animations
+ * @param {Function} func - Function to throttle
+ * @returns {Function} RAF throttled function
+ */
+function rafThrottle(func) {
+    let isThrottled = false;
+    return function(...args) {
+        if (isThrottled) return;
+        
+        const context = this;
+        
+        isThrottled = true;
+        requestAnimationFrame(() => {
+            func.apply(context, args);
+            isThrottled = false;
+        });
+    };
+}
+
+/**
+ * High performance transform utility with hardware acceleration
+ * @param {HTMLElement} element - Element to transform
+ * @param {number} x - X coordinate
+ * @param {number} y - Y coordinate
+ * @param {number} [scale=1] - Scale factor
+ */
+function setTransform(element, x, y, scale = 1) {
+    if (!element || !element.style) return;
+    
+    // Use transform3d for hardware acceleration
+    element.style.transform = `translate3d(${x}px, ${y}px, 0) scale(${scale})`;
+    
+    // Promote to composite layer for better performance
+    element.style.willChange = 'transform';
+}
+
+/**
+ * Reset element position efficiently
+ * @param {HTMLElement} element - Element to reset
+ */
+function resetTransform(element) {
+    if (!element || !element.style) return;
+    
+    element.style.transform = '';
+    element.style.left = '';
+    element.style.top = '';
+    element.style.willChange = '';
+}
+
+/**
+ * Memory-efficient batch DOM operations
+ * @param {Function} callback - Callback containing DOM operations
+ * @returns {*} Result of the callback
+ */
+function batchDOMOperations(callback) {
+    return new Promise((resolve) => {
+        requestAnimationFrame(() => {
+            const result = callback();
+            resolve(result);
+        });
+    });
+}
+
+/**
+ * Optimized element visibility check
+ * @param {HTMLElement} element - Element to check
+ * @returns {boolean} True if element is visible
+ */
+function isElementVisible(element) {
+    if (!element || !element.getBoundingClientRect) return false;
+    
+    const rect = element.getBoundingClientRect();
+    return (
+        rect.width > 0 &&
+        rect.height > 0 &&
+        rect.bottom > 0 &&
+        rect.right > 0 &&
+        rect.top < (window.innerHeight || document.documentElement.clientHeight) &&
+        rect.left < (window.innerWidth || document.documentElement.clientWidth)
+    );
+}
+
+/**
+ * Memory usage tracking utility
+ * @returns {Object} Memory usage information
+ */
+function getMemoryUsage() {
+    if (typeof performance !== 'undefined' && performance.memory) {
+        return {
+            used: performance.memory.usedJSHeapSize,
+            total: performance.memory.totalJSHeapSize,
+            limit: performance.memory.jsHeapSizeLimit
+        };
+    }
+    
+    return {
+        used: 0,
+        total: 0,
+        limit: 0,
+        supported: false
+    };
+}
 
 /**
  * Coordinate utilities for Chessboard.js
@@ -10897,7 +8573,7 @@ function isValidCoords(row, col) {
  * @param {string} square - Square in algebraic notation
  * @returns {boolean} True if square notation is valid
  */
-function isValidSquare$1(square) {
+function isValidSquare(square) {
   if (typeof square !== 'string' || square.length !== 2) return false;
   
   const file = square[0];
@@ -10971,7 +8647,7 @@ function isValidPosition(position) {
     // Check for circular references
     try {
         JSON.stringify(position);
-    } catch (error) {
+    } catch {
         return false;
     }
     
@@ -11330,15 +9006,18 @@ function batchValidate(items) {
                 return { ...item, valid: isValidSquare(value) };
             case 'position':
                 return { ...item, valid: isValidPosition(value) };
-            case 'fen':
+            case 'fen': {
                 const fenResult = validateFenFormat(value);
                 return { ...item, valid: fenResult.success, error: fenResult.error };
-            case 'move':
+            }
+            case 'move': {
                 const moveResult = validateMove(value);
                 return { ...item, valid: moveResult.success, error: moveResult.error };
-            case 'config':
+            }
+            case 'config': {
                 const configResult = validateConfig(value);
                 return { ...item, valid: configResult.success, errors: configResult.errors };
+            }
             default:
                 return { ...item, valid: false, error: 'Unknown validation type' };
         }
@@ -11402,17 +9081,434 @@ function animationPromise(duration) {
 }
 
 /**
+ * Structured logging system for Chessboard.js
+ * @module utils/logger
+ * @since 2.0.0
+ */
+
+/**
+ * Log levels in order of severity
+ * @constant
+ * @type {Object}
+ */
+const LOG_LEVELS = Object.freeze({
+    DEBUG: 0,
+    INFO: 1,
+    WARN: 2,
+    ERROR: 3,
+    NONE: 4
+});
+
+/**
+ * Default logger configuration
+ * @constant
+ * @type {Object}
+ */
+const DEFAULT_CONFIG = Object.freeze({
+    level: LOG_LEVELS.INFO,
+    enableColors: true,
+    enableTimestamp: true,
+    enableStackTrace: true,
+    maxLogSize: 1000,
+    enableConsole: true,
+    enableStorage: false,
+    storageKey: 'chessboard-logs'
+});
+
+/**
+ * ANSI color codes for console output
+ * @constant
+ * @type {Object}
+ */
+const COLORS = Object.freeze({
+    DEBUG: '\x1b[36m',    // Cyan
+    INFO: '\x1b[32m',     // Green
+    WARN: '\x1b[33m',     // Yellow
+    ERROR: '\x1b[31m',    // Red
+    RESET: '\x1b[0m'      // Reset
+});
+
+/**
+ * Structured logger class with configurable output and filtering
+ * @class
+ */
+class Logger {
+    /**
+     * Creates a new Logger instance
+     * @param {Object} [config] - Logger configuration
+     * @param {string} [name] - Logger name/namespace
+     */
+    constructor(config = {}, name = 'Chessboard') {
+        this.config = { ...DEFAULT_CONFIG, ...config };
+        this.name = name;
+        this.logs = [];
+        this.startTime = Date.now();
+        
+        // Create bound methods for better performance
+        this.debug = this._createLogMethod('DEBUG');
+        this.info = this._createLogMethod('INFO');
+        this.warn = this._createLogMethod('WARN');
+        this.error = this._createLogMethod('ERROR');
+        
+        // Performance tracking
+        this.performances = new Map();
+        
+        // Initialize storage if enabled
+        if (this.config.enableStorage) {
+            this._initStorage();
+        }
+    }
+
+    /**
+     * Creates a log method for a specific level
+     * @private
+     * @param {string} level - Log level
+     * @returns {Function} Log method
+     */
+    _createLogMethod(level) {
+        return (message, data = {}, error = null) => {
+            this._log(level, message, data, error);
+        };
+    }
+
+    /**
+     * Core logging method
+     * @private
+     * @param {string} level - Log level
+     * @param {string} message - Log message
+     * @param {Object} data - Additional data
+     * @param {Error} error - Error object
+     */
+    _log(level, message, data, error) {
+        const levelNumber = LOG_LEVELS[level];
+        
+        // Filter by level
+        if (levelNumber < this.config.level) {
+            return;
+        }
+        
+        // Create log entry
+        const entry = this._createLogEntry(level, message, data, error);
+        
+        // Store log entry
+        this._storeLogEntry(entry);
+        
+        // Output to console
+        if (this.config.enableConsole) {
+            this._outputToConsole(entry);
+        }
+        
+        // Store in localStorage if enabled
+        if (this.config.enableStorage) {
+            this._storeInStorage(entry);
+        }
+    }
+
+    /**
+     * Creates a structured log entry
+     * @private
+     * @param {string} level - Log level
+     * @param {string} message - Log message
+     * @param {Object} data - Additional data
+     * @param {Error} error - Error object
+     * @returns {Object} Log entry
+     */
+    _createLogEntry(level, message, data, error) {
+        const entry = {
+            timestamp: new Date().toISOString(),
+            level,
+            logger: this.name,
+            message,
+            data: { ...data },
+            runtime: Date.now() - this.startTime
+        };
+        
+        // Add error details if provided
+        if (error) {
+            entry.error = {
+                name: error.name,
+                message: error.message,
+                stack: this.config.enableStackTrace ? error.stack : null
+            };
+        }
+        
+        // Add performance context if available
+        if (typeof performance !== 'undefined' && performance.memory) {
+            entry.memory = {
+                used: Math.round(performance.memory.usedJSHeapSize / 1024 / 1024),
+                total: Math.round(performance.memory.totalJSHeapSize / 1024 / 1024)
+            };
+        }
+        
+        return entry;
+    }
+
+    /**
+     * Stores log entry in memory
+     * @private
+     * @param {Object} entry - Log entry
+     */
+    _storeLogEntry(entry) {
+        this.logs.push(entry);
+        
+        // Limit log size
+        if (this.logs.length > this.config.maxLogSize) {
+            this.logs.shift();
+        }
+    }
+
+    /**
+     * Outputs log entry to console
+     * @private
+     * @param {Object} entry - Log entry
+     */
+    _outputToConsole(entry) {
+        const color = this.config.enableColors ? COLORS[entry.level] : '';
+        const reset = this.config.enableColors ? COLORS.RESET : '';
+        const timestamp = this.config.enableTimestamp ? 
+            `[${new Date(entry.timestamp).toLocaleTimeString()}] ` : '';
+        
+        const prefix = `${color}${timestamp}[${entry.logger}:${entry.level}]${reset}`;
+        const message = `${prefix} ${entry.message}`;
+        
+        // Choose console method based on level
+        const consoleMethod = this._getConsoleMethod(entry.level);
+        
+        if (Object.keys(entry.data).length > 0 || entry.error) {
+            consoleMethod(message, {
+                data: entry.data,
+                error: entry.error,
+                runtime: `${entry.runtime}ms`
+            });
+        } else {
+            consoleMethod(message);
+        }
+    }
+
+    /**
+     * Gets appropriate console method for log level
+     * @private
+     * @param {string} level - Log level
+     * @returns {Function} Console method
+     */
+    _getConsoleMethod(level) {
+        switch (level) {
+            case 'DEBUG':
+                return console.debug || console.log;
+            case 'INFO':
+                return console.info || console.log;
+            case 'WARN':
+                return console.warn || console.log;
+            case 'ERROR':
+                return console.error || console.log;
+            default:
+                return console.log;
+        }
+    }
+
+    /**
+     * Initializes localStorage for log storage
+     * @private
+     */
+    _initStorage() {
+        if (typeof localStorage === 'undefined') {
+            this.config.enableStorage = false;
+            return;
+        }
+        
+        try {
+            // Test localStorage availability
+            localStorage.setItem('test', 'test');
+            localStorage.removeItem('test');
+        } catch {
+            this.config.enableStorage = false;
+            console.warn('localStorage not available, disabling log storage');
+        }
+    }
+
+    /**
+     * Stores log entry in localStorage
+     * @private
+     * @param {Object} entry - Log entry
+     */
+    _storeInStorage(entry) {
+        if (!this.config.enableStorage) {
+            return;
+        }
+        
+        try {
+            const stored = JSON.parse(localStorage.getItem(this.config.storageKey) || '[]');
+            stored.push(entry);
+            
+            // Limit stored logs
+            if (stored.length > this.config.maxLogSize) {
+                stored.shift();
+            }
+            
+            localStorage.setItem(this.config.storageKey, JSON.stringify(stored));
+        } catch (error) {
+            console.warn('Failed to store log entry:', error);
+        }
+    }
+
+    /**
+     * Starts performance measurement
+     * @param {string} name - Performance measurement name
+     */
+    startPerformance(name) {
+        this.performances.set(name, {
+            start: performance.now(),
+            measurements: []
+        });
+        
+        this.debug(`Started performance measurement: ${name}`);
+    }
+
+    /**
+     * Ends performance measurement
+     * @param {string} name - Performance measurement name
+     * @returns {number} Duration in milliseconds
+     */
+    endPerformance(name) {
+        const perf = this.performances.get(name);
+        if (!perf) {
+            this.warn(`Performance measurement not found: ${name}`);
+            return 0;
+        }
+        
+        const duration = performance.now() - perf.start;
+        perf.measurements.push(duration);
+        
+        this.debug(`Performance measurement completed: ${name}`, {
+            duration: `${duration.toFixed(2)}ms`,
+            measurements: perf.measurements.length
+        });
+        
+        return duration;
+    }
+
+    /**
+     * Gets performance statistics
+     * @param {string} name - Performance measurement name
+     * @returns {Object} Performance statistics
+     */
+    getPerformanceStats(name) {
+        const perf = this.performances.get(name);
+        if (!perf || perf.measurements.length === 0) {
+            return null;
+        }
+        
+        const measurements = perf.measurements;
+        const total = measurements.reduce((sum, m) => sum + m, 0);
+        const avg = total / measurements.length;
+        const min = Math.min(...measurements);
+        const max = Math.max(...measurements);
+        
+        return {
+            name,
+            count: measurements.length,
+            total: total.toFixed(2),
+            average: avg.toFixed(2),
+            min: min.toFixed(2),
+            max: max.toFixed(2)
+        };
+    }
+
+    /**
+     * Creates a child logger with a specific namespace
+     * @param {string} namespace - Child logger namespace
+     * @returns {Logger} Child logger instance
+     */
+    child(namespace) {
+        return new Logger(this.config, `${this.name}:${namespace}`);
+    }
+
+    /**
+     * Sets log level
+     * @param {string} level - Log level
+     */
+    setLevel(level) {
+        if (LOG_LEVELS[level] !== undefined) {
+            this.config.level = LOG_LEVELS[level];
+        }
+    }
+
+    /**
+     * Gets current log level
+     * @returns {string} Current log level
+     */
+    getLevel() {
+        return Object.keys(LOG_LEVELS).find(key => LOG_LEVELS[key] === this.config.level);
+    }
+
+    /**
+     * Gets all stored logs
+     * @returns {Array} Array of log entries
+     */
+    getLogs() {
+        return [...this.logs];
+    }
+
+    /**
+     * Clears all stored logs
+     */
+    clearLogs() {
+        this.logs = [];
+        
+        if (this.config.enableStorage) {
+            try {
+                localStorage.removeItem(this.config.storageKey);
+            } catch (error) {
+                console.warn('Failed to clear stored logs:', error);
+            }
+        }
+    }
+
+    /**
+     * Exports logs as JSON
+     * @returns {string} JSON string of logs
+     */
+    exportLogs() {
+        return JSON.stringify(this.logs, null, 2);
+    }
+
+    /**
+     * Cleans up resources
+     */
+    destroy() {
+        this.clearLogs();
+        this.performances.clear();
+    }
+}
+
+/**
+ * Default logger instance
+ * @type {Logger}
+ */
+const logger = /*#__PURE__*/ new Logger();
+
+/**
+ * Creates a logger with specific configuration
+ * @param {Object} config - Logger configuration
+ * @param {string} name - Logger name
+ * @returns {Logger} Logger instance
+ */
+function createLogger(config, name) {
+    return new Logger(config, name);
+}
+
+/**
  * Chessboard.js - A beautiful, customizable chessboard widget
  * Main entry point for the library
  * 
- * @version 2.4.0
+ * @version 2.5.0
  * @author alepot55
  * @license ISC
  */
 
 
 // Version information
-const version = '2.4.0';
+const version = '2.5.0';
 const build = 'dev';
 const buildDate = new Date().toISOString();
 
@@ -11428,4 +9524,4 @@ const info = {
     homepage: 'https://alepot55.github.io/alepot55/projects/chessboard-js/'
 };
 
-export { AnimationService, BOARD_LETTERS, BOARD_SIZE, BoardService, Chess, Chessboard, ChessboardConfig, ChessboardError, ChessboardFactory, ConfigurationError, CoordinateService, DEFAULT_STARTING_POSITION, DOMError, EventService, LOG_LEVELS, Logger, Move$1 as Move, MoveError, MoveService, PIECE_COLORS, PIECE_TYPES, PROMOTION_PIECES, PerformanceMonitor, Piece, PieceError, PieceService, PositionService, STANDARD_POSITIONS, Square, ValidationError, ValidationService, algebraicToCoords, animationPromise, batchDOMOperations, batchValidate, build, buildDate, chessboardFactory, clearValidationCache, coordsToAlgebraic, createChessboard, createChessboardFromTemplate, createLogger, debounce, Chessboard as default, getMemoryUsage, getSquareColor, getValidationCacheStats, info, isElementVisible, isValidCoords, isValidPiece, isValidPosition, isValidSquare$1 as isValidSquare, logger, parseAnimation, parseTime, rafThrottle, resetTransform, setTransform, throttle, validateConfig, validateFen, validateFenFormat, validateMove, version };
+export { AnimationService, BOARD_LETTERS, BOARD_SIZE, BoardService, Chess, Chessboard, ChessboardConfig, ChessboardError, ChessboardFactory, ConfigurationError, CoordinateService, DEFAULT_STARTING_POSITION, DOMError, EventService, LOG_LEVELS, Logger, Move$1 as Move, MoveError, MoveService, PIECE_COLORS, PIECE_TYPES, PROMOTION_PIECES, PerformanceMonitor, Piece, PieceError, PieceService, PositionService, STANDARD_POSITIONS, Square, ValidationError, ValidationService, algebraicToCoords, animationPromise, batchDOMOperations, batchValidate, build, buildDate, chessboardFactory, clearValidationCache, coordsToAlgebraic, createChessboard, createChessboardFromTemplate, createLogger, debounce, Chessboard as default, getMemoryUsage, getSquareColor, getValidationCacheStats, info, isElementVisible, isValidCoords, isValidPiece, isValidPosition, isValidSquare, logger, parseAnimation, parseTime, rafThrottle, resetTransform, setTransform, throttle, validateConfig, validateFen, validateFenFormat, validateMove, version };

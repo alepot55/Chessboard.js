@@ -4,9 +4,9 @@
  * @since 2.0.0
  */
 
-import { PIECE_TYPES, PIECE_COLORS, BOARD_LETTERS } from '../constants/positions.js';
+import { PIECE_TYPES, PIECE_COLORS } from '../constants/positions.js';
 import { ValidationError } from '../errors/ChessboardError.js';
-import { ERROR_MESSAGES, ERROR_CODES } from '../errors/messages.js';
+import { ERROR_MESSAGES } from '../errors/messages.js';
 
 /**
  * Validation patterns compiled for performance
@@ -384,6 +384,11 @@ export class ValidationService {
         if (this._patterns.color.test(color)) {
             return true;
         }
+
+        // The browser knows them all, var() included
+        if (typeof CSS !== 'undefined' && CSS.supports?.('color', color)) {
+            return true;
+        }
         
         // Check for named colors (basic set)
         const namedColors = ['white', 'black', 'red', 'green', 'blue', 'yellow', 'cyan', 'magenta'];
@@ -571,7 +576,7 @@ export class ValidationService {
         }
         
         // Validate callbacks
-        const callbacks = ['onMove', 'onMoveEnd', 'onChange', 'onDragStart', 'onDragMove', 'onDrop', 'onSnapbackEnd'];
+        const callbacks = ['onMove', 'onMoveEnd', 'onChange', 'onDragStart', 'onDragMove', 'onDrop', 'onSnapbackEnd', 'onPremove', 'onShapes'];
         for (const callback of callbacks) {
             if (config[callback] && !this.isValidCallback(config[callback])) {
                 errors.push(`Invalid ${callback} callback`);
@@ -579,7 +584,7 @@ export class ValidationService {
         }
         
         // Validate colors
-        const colorFields = ['whiteSquare', 'blackSquare', 'highlight', 'hintColor'];
+        const colorFields = ['whiteSquare', 'blackSquare', 'highlight', 'hintColor', 'checkedSquare', 'premoveSquare'];
         for (const field of colorFields) {
             if (config[field] && !this.isValidCSSColor(config[field])) {
                 errors.push(`Invalid ${field} color: ${config[field]}`);

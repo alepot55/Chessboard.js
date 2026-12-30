@@ -1,5 +1,5 @@
 /**
- * Service for managing board setup and DOM operations
+ * The element of the board: its squares, its size and its colours
  * @module services/BoardService
  * @since 2.0.0
  */
@@ -9,68 +9,88 @@ import { DOMError, ValidationError } from '../errors/ChessboardError.js';
 import { ERROR_MESSAGES } from '../errors/messages.js';
 import Square from '../components/Square.js';
 
-/**
- * Service responsible for board DOM manipulation and setup
- * @class
- */
+const DEFAULT_SIZE = 400;
+
 export class BoardService {
     /**
-     * Creates a new BoardService instance
      * @param {ChessboardConfig} config - Board configuration
      */
     constructor(config) {
         this.config = config;
         this.element = null;
         this.squares = {};
+        this._list = [];
+        this._ownClass = null;
+        this._observer = null;
     }
 
     /**
-     * Builds the board DOM element and attaches it to the configured container
-     * @throws {DOMError} When the container element cannot be found
+     * Takes the element of the page and makes it a board
+     * @throws {DOMError} When it is not there
      */
     buildBoard() {
-        this.element = document.getElementById(this.config.id_div);
+        const { container, id_div } = this.config;
+        this.element = container || document.getElementById(id_div);
         if (!this.element) {
-            throw new DOMError(ERROR_MESSAGES.invalid_id_div + this.config.id_div, this.config.id_div);
+            throw new DOMError(ERROR_MESSAGES.invalid_id_div + id_div, id_div);
         }
-
+        this._ownClass ??= this.element.className;
+        this.element.innerHTML = '';
         this.resize(this.config.size);
-        this.element.className = "board";
+        this.element.className = 'board';
+        this.paint();
+    }
+
+    /** Puts the colours of the options on this board, and on no other */
+    paint() {
+        this.element.classList.toggle('coordinates', this.config.coordinates);
+        const { element } = this;
+        const { colors } = this.config;
+        const above = element.parentElement;
+        const root = document.documentElement;
+        // A page that gives --name to an element around the board still has the last word, as it does when it gives
+        // it to the board itself: the option goes under a second name, --cb-name, which the stylesheet falls back to
+        const kept = new Set();
+        if (above && above !== root) {
+            const [near, far] = [getComputedStyle(above), getComputedStyle(root)];
+            Object.keys(colors).forEach((name) => {
+                if (near.getPropertyValue(`--${name}`).trim() !== far.getPropertyValue(`--${name}`).trim()) kept.add(name);
+            });
+        }
+        Object.entries(colors).forEach(([name, value]) => {
+            if (kept.has(name)) element.style.removeProperty(`--cb-${name}`);
+            else element.style.setProperty(`--cb-${name}`, value);
+        });
+        // On the page too, as before 2.5: it may use these names around the board. The last board wins there
+        this.config.setRootProperties();
     }
 
     /**
-     * Creates all 64 squares and adds them to the board
-     * @param {Function} coordConverter - Function to convert row/col to real coordinates
+     * Creates the 64 squares, in eight rows that take no room of their own
+     * @param {Function} coordConverter - From row and column of the drawing to rank and file
      */
     buildSquares(coordConverter) {
         for (let row = 0; row < BOARD_SIZE.ROWS; row++) {
+            const line = document.createElement('div');
+            line.className = 'board-row';
             for (let col = 0; col < BOARD_SIZE.COLS; col++) {
-                const [squareRow, squareCol] = coordConverter(row, col);
-                const square = new Square(squareRow, squareCol);
-
-                this.squares[square.getId()] = square;
-                this.element.appendChild(square.element);
+                const square = new Square(...coordConverter(row, col));
+                this.squares[square.id] = square;
+                line.appendChild(square.element);
             }
+            this.element.appendChild(line);
         }
+        this._list = Object.values(this.squares);
     }
 
-    /**
-     * Removes all squares from the board and cleans up their resources
-     * Best practice: always destroy JS objects and DOM nodes, and clear references.
-     */
     removeSquares() {
-        for (const square of Object.values(this.squares)) {
-            // Always call destroy to remove DOM and clear piece reference
-            square.destroy();
-        }
+        this._list.forEach((square) => square.destroy());
         this.squares = {};
+        this._list = [];
     }
 
-    /**
-     * Removes all content from the board element
-     * Best practice: clear DOM and force element to be re-fetched on next build.
-     */
     removeBoard() {
+        this._stopFollowing();
         if (this.element) {
             this.element.innerHTML = '';
             this.element = null;
@@ -78,77 +98,91 @@ export class BoardService {
     }
 
     /**
-     * Resizes the board to the specified size
-     * @param {number|string} value - Size in pixels or 'auto'
-     * @throws {ValidationError} When size value is invalid
+     * @param {number|string} value - Pixels, or 'auto' to follow the room the page gives
+     * @throws {ValidationError} When it is neither
      */
     resize(value) {
+        this._stopFollowing();
         if (value === 'auto') {
-            const size = this._calculateAutoSize();
-            this.resize(size);
-        } else if (typeof value !== 'number') {
-            throw new ValidationError(ERROR_MESSAGES.invalid_value + value, 'size', value);
+            this._setSize(this._calculateAutoSize() || DEFAULT_SIZE);
+            this._follow();
+        } else if (typeof value === 'number') {
+            this._setSize(value);
         } else {
-            document.documentElement.style.setProperty('--dimBoard', value + 'px');
+            throw new ValidationError(ERROR_MESSAGES.invalid_value + value, 'size', value);
         }
     }
 
+    _setSize(pixels) {
+        this.element.style.setProperty('--cb-dimBoard', `${pixels}px`);
+        document.documentElement.style.setProperty('--dimBoard', `${pixels}px`);
+    }
+
     /**
-     * Calculates the optimal size when 'auto' is specified
+     * The room the page would give to the element if it were empty, or 0 when that is none
      * @private
-     * @returns {number} Calculated size in pixels
      */
     _calculateAutoSize() {
-        if (!this.element) return 400; // Default fallback
-
-        const { offsetWidth, offsetHeight } = this.element;
-
-        if (offsetWidth === 0) {
-            return offsetHeight || 400;
-        } else if (offsetHeight === 0) {
-            return offsetWidth;
-        } else {
-            return Math.min(offsetWidth, offsetHeight);
-        }
+        const { element } = this;
+        if (!element.parentNode) return 0;
+        // An empty copy takes its place for as long as it takes to measure it
+        const probe = element.cloneNode(false);
+        probe.className = this._ownClass;
+        const { position } = element.style;
+        element.style.position = 'absolute';
+        element.parentNode.insertBefore(probe, element);
+        const { offsetWidth: width, offsetHeight: height } = probe;
+        probe.remove();
+        element.style.position = position;
+        return width && height ? Math.min(width, height) : width || height;
     }
 
-    /**
-     * Gets a square by its ID
-     * @param {string} squareId - Square identifier (e.g., 'e4')
-     * @returns {Square|null} The square or null if not found
-     */
-    getSquare(squareId) {
-        return this.squares[squareId] || null;
+    _follow() {
+        const { parentElement } = this.element;
+        if (typeof ResizeObserver === 'undefined' || !parentElement) return;
+        let last = null;
+        this._observer = new ResizeObserver(([{ contentRect }]) => {
+            const room = `${contentRect.width} ${contentRect.height}`;
+            // The first call only says that the watching has begun
+            if (last !== null && room !== last && this.element) {
+                const size = this._calculateAutoSize();
+                if (size) this._setSize(size);
+            }
+            last = room;
+        });
+        this._observer.observe(parentElement);
     }
 
-    /**
-     * Gets all squares
-     * @returns {Object.<string, Square>} All squares indexed by ID
-     */
-    getAllSquares() {
-        return { ...this.squares };
+    _stopFollowing() {
+        this._observer?.disconnect();
+        this._observer = null;
     }
 
+    /** @returns {Square|null} */
+    getSquare(squareId) { return this.squares[squareId] || null; }
+
+    /** @returns {Object.<string, Square>} */
+    getAllSquares() { return { ...this.squares }; }
+
+    /** @returns {Square[]} The squares from a8 to h1 */
+    list() { return this._list; }
+
     /**
-     * Applies a method to all squares
-     * @param {string} methodName - Name of the method to call on each square
-     * @param {...*} args - Arguments to pass to the method
+     * Calls a method on each square
+     * @param {string} methodName
      */
     applyToAllSquares(methodName, ...args) {
-        for (const square of Object.values(this.squares)) {
-            if (typeof square[methodName] === 'function') {
-                square[methodName](...args);
-            }
-        }
+        for (const square of this._list) square[methodName]?.(...args);
     }
 
-    /**
-     * Cleans up all resources
-     */
+    /** Gives the element back as it was found */
     destroy() {
+        const { element } = this;
         this.removeSquares();
         this.removeBoard();
-        this.element = null;
-        this.squares = {};
+        if (!element) return;
+        element.className = this._ownClass;
+        Array.from(element.style).filter((name) => name.startsWith('--cb-')).forEach((name) => element.style.removeProperty(name));
+        if (!element.getAttribute('style')) element.removeAttribute('style');
     }
 }

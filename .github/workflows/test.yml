@@ -18,10 +18,20 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - run: npm run lint
       - run: npm test
       - run: npm run build
       - name: dist is the build of this source
         run: git diff --exit-code -- dist
+      - run: npm run types
+      - run: npx playwright install --with-deps chromium firefox webkit
+      - run: npm run test:browser
+      - run: npm run test:browser
+        env:
+          BROWSER: firefox
+      - run: npm run test:browser
+        env:
+          BROWSER: webkit
       - name: The package loads with import and with require
         run: |
           node -e 'const { version } = require("@alepot55/chessboardjs"); console.log(version)'

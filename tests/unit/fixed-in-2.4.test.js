@@ -193,8 +193,9 @@ describe('black at the bottom', () => {
             if (again) board.rebuild();
             const element = document.getElementById('board');
             expect(element.classList.contains('flipped')).toBe(true);
-            expect(element.firstElementChild.id).toBe('a8');
-            expect(element.lastElementChild.id).toBe('h1');
+            const squares = element.querySelectorAll('.square');
+            expect(squares[0].id).toBe('a8');
+            expect(squares[63].id).toBe('h1');
         }
     });
 

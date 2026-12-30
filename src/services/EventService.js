@@ -1,28 +1,28 @@
 /**
- * Service for managing events and user interactions
+ * What a hand does on the board: clicks, drags with a mouse or a finger, keys
  * @module services/EventService
  * @since 2.0.0
  */
 
-import { rafThrottle } from '../utils/performance.js';
-import { DragOptimizations } from '../utils/cross-browser.js';
-import { ValidationError } from '../errors/ChessboardError.js';
 import Move from '../components/Move.js';
-import Piece from '../components/Piece.js';
-import { logger } from '../utils/logger.js';
 
-/**
- * Service responsible for event handling and user interactions
- * @class
- */
+/** Pixels a piece has to be moved by before it leaves its square. A finger is less steady than a mouse */
+const SLIP = { mouse: 3, touch: 8 };
+
+/** The colour of what is drawn with the right button, as on Lichess */
+const penColor = ({ shiftKey, ctrlKey, altKey, metaKey }) => {
+    const first = shiftKey || ctrlKey;
+    const second = altKey || metaKey;
+    return first && second ? 'yellow' : second ? 'blue' : first ? 'red' : 'green';
+};
+
 export class EventService {
     /**
-     * Creates a new EventService instance
-     * @param {ChessboardConfig} config - Board configuration
-     * @param {BoardService} boardService - Board service instance
-     * @param {MoveService} moveService - Move service instance
-     * @param {CoordinateService} coordinateService - Coordinate service instance
-     * @param {Chessboard} chessboard - Chessboard instance
+     * @param {ChessboardConfig} config
+     * @param {BoardService} boardService
+     * @param {MoveService} moveService
+     * @param {CoordinateService} coordinateService
+     * @param {Chessboard} chessboard
      */
     constructor(config, boardService, moveService, coordinateService, chessboard) {
         this.config = config;
@@ -32,924 +32,407 @@ export class EventService {
         this.chessboard = chessboard;
 
         this.clicked = null;
-        this.isDragging = false;
-        this.isAnimating = false;
-        this.promoting = false;
-        this._isProcessingDrop = false;
-
-        this.eventListeners = new Map();
+        this.promotion = null;
+        this._drag = null;
+        this._pen = null;
+        this._deaf = false;
+        this._listeners = [];
     }
 
-    /**
-     * Adds event listeners to all squares
-     * @param {Function} onSquareClick - Callback for square clicks
-     * @param {Function} onPieceHover - Callback for piece hover
-     * @param {Function} onPieceLeave - Callback for piece leave
-     */
-    addListeners(onSquareClick, onPieceHover, onPieceLeave) {
-        // Remove existing listeners to avoid duplicates
+    /** @returns {boolean} A piece is in someone's hand */
+    get isDragging() { return Boolean(this._drag?.on); }
+
+    /** Listens to the board. Once for all the squares, whatever comes and goes on them */
+    addListeners() {
         this.removeListeners();
-
-        const squares = this.boardService.getAllSquares();
-
-        Object.values(squares).forEach(square => {
-            this._addSquareListeners(square, onSquareClick, onPieceHover, onPieceLeave);
-        });
+        const { element } = this.boardService;
+        this._listen(element, 'click', (event) => this._onClick(event));
+        this._listen(element, 'mouseover', (event) => this._onHover(event, true));
+        this._listen(element, 'mouseout', (event) => this._onHover(event, false));
+        this._listen(element, 'mousedown', (event) => this._onMouseDown(event));
+        this._listen(element, 'pointerdown', (event) => this._onPointerDown(event));
+        this._listen(element, 'keydown', (event) => this._onKeyDown(event));
+        this._listen(element, 'focusin', (event) => this._onFocus(event));
+        this._listen(element, 'dragstart', (event) => event.preventDefault());
+        this._listen(element, 'contextmenu', (event) => this.config.drawable && event.preventDefault());
     }
 
-    /**
-     * Adds event listeners to a specific square
-     * @private
-     * @param {Square} square - Square to add listeners to
-     * @param {Function} onSquareClick - Click callback
-     * @param {Function} onPieceHover - Hover callback
-     * @param {Function} onPieceLeave - Leave callback
-     */
-    _addSquareListeners(square, onSquareClick, onPieceHover, onPieceLeave) {
-        const listeners = [];
-
-        // Throttled hover handlers for performance
-        const throttledHover = rafThrottle((e) => {
-            if (!this.clicked && this.config.hints) {
-                onPieceHover(square);
-            }
-        });
-
-        const throttledLeave = rafThrottle((e) => {
-            if (!this.clicked && this.config.hints) {
-                onPieceLeave(square);
-            }
-        });
-
-        // Click handler
-        const handleClick = (e) => {
-            e.stopPropagation();
-            if (this.config.clickable && !this.isAnimating) {
-                // Cancel any pending drag operations on pieces in this square
-                if (square.piece && square.piece._dragTimeout) {
-                    clearTimeout(square.piece._dragTimeout);
-                    square.piece._dragTimeout = null;
-                }
-                onSquareClick(square);
-            }
-        };
-
-        // Add listeners
-        square.element.addEventListener('mouseover', throttledHover);
-        square.element.addEventListener('mouseout', throttledLeave);
-        square.element.addEventListener('click', handleClick);
-        // No touchstart: a tap ends in a click of its own, and would count twice
-
-        // Store listeners for cleanup
-        listeners.push(
-            { element: square.element, type: 'mouseover', handler: throttledHover },
-            { element: square.element, type: 'mouseout', handler: throttledLeave },
-            { element: square.element, type: 'click', handler: handleClick }
-        );
-
-        this.eventListeners.set(square.id, listeners);
+    _listen(target, type, handler, options) {
+        target.addEventListener(type, handler, options);
+        this._listeners.push(() => target.removeEventListener(type, handler, options));
     }
 
-    /**
-     * Creates a drag function for a piece
-     * @param {Square} square - Square containing the piece
-     * @param {Piece} piece - Piece to create drag function for
-     * @param {Function} onDragStart - Drag start callback
-     * @param {Function} onDragMove - Drag move callback
-     * @param {Function} onDrop - Drop callback
-     * @param {Function} onSnapback - Snapback callback
-     * @param {Function} onMove - Move execution callback
-     * @param {Function} onRemove - Remove piece callback
-     * @returns {Function} Drag event handler
-     */
-    createDragFunction(square, piece, onDragStart, onDragMove, onDrop, onSnapback, onMove, onRemove) {
-        
-        return (event) => {
-            event.preventDefault();
-
-            if (!this.config.draggable || !piece || this.isAnimating || this.isDragging) {
-                return;
-            }
-
-            const originalFrom = square;
-            let isDragging = false;
-            let from = originalFrom;
-            let to = square;
-            let previousHighlight = null;
-
-            const img = piece.element;
-
-            if (!this.moveService.canMove(from)) {
-                return;
-            }
-
-            // Until the button comes up again, no other piece can be picked up
-            this.isDragging = true;
-
-            // Track initial position for drag threshold
-            const startX = event.clientX || (event.touches && event.touches[0]?.clientX) || 0;
-            const startY = event.clientY || (event.touches && event.touches[0]?.clientY) || 0;
-
-            const moveAt = (event) => {
-                const boardElement = this.boardService.element;
-                const squareSize = boardElement.offsetWidth / 8;
-
-                // Get mouse coordinates
-                let clientX, clientY;
-                if (event.touches && event.touches[0]) {
-                    clientX = event.touches[0].clientX;
-                    clientY = event.touches[0].clientY;
-                } else {
-                    clientX = event.clientX;
-                    clientY = event.clientY;
-                }
-
-                // Calculate position relative to board
-                const boardRect = boardElement.getBoundingClientRect();
-                const x = clientX - boardRect.left - (squareSize / 2);
-                const y = clientY - boardRect.top - (squareSize / 2);
-
-                img.style.left = x + 'px';
-                img.style.top = y + 'px';
-
-                return true;
-            };
-
-            const onMouseMove = (event) => {
-                const currentX = event.clientX || 0;
-                const currentY = event.clientY || 0;
-                const deltaX = Math.abs(currentX - startX);
-                const deltaY = Math.abs(currentY - startY);
-
-                // Start dragging if mouse moved enough
-                if (!isDragging && (deltaX > 3 || deltaY > 3)) {
-                    isDragging = true;
-
-                    // During drag, we don't need to manage clicked state
-                    // The drag operation is independent of click state
-                    
-                    // Visual feedback
-                    if (this.config.clickable) {
-                        from.select();
-                        // Show hints would be handled by the main class
-                    }
-
-                    // Prepare piece for dragging
-                    // First, preserve the current computed dimensions
-                    const computedStyle = window.getComputedStyle(img);
-                    const currentWidth = computedStyle.width;
-                    const currentHeight = computedStyle.height;
-                    
-                    img.style.position = 'absolute';
-                    img.style.zIndex = '100';
-                    img.classList.add('dragging');
-                    
-                    // Explicitly set the dimensions to maintain size during drag
-                    img.style.width = currentWidth;
-                    img.style.height = currentHeight;
-
-                    DragOptimizations.enableForDrag(img);
-
-                    // Call drag start callback
-                    if (onDragStart(square, piece) === false) {
-                        cancelDrag();
-                        return;
-                    }
-                }
-
-                if (!isDragging) return;
-
-                if (!moveAt(event)) return;
-
-                // Update target square
-                const boardElement = this.boardService.element;
-                const boardRect = boardElement.getBoundingClientRect();
-                const x = event.clientX - boardRect.left;
-                const y = event.clientY - boardRect.top;
-
-                let newTo = null;
-                if (x >= 0 && x <= boardRect.width && y >= 0 && y <= boardRect.height) {
-                    const squareId = this.coordinateService.pixelToSquareID(x, y, boardElement);
-                    newTo = squareId ? this.boardService.getSquare(squareId) : null;
-                }
-
-                to = newTo;
-                onDragMove(from, to, piece);
-
-                // Update visual feedback
-                if (to !== previousHighlight) {
-                    to?.highlight();
-                    previousHighlight?.dehighlight();
-                    previousHighlight = to;
-                }
-            };
-
-            const stopListening = () => {
-                document.removeEventListener('mousemove', onMouseMove);
-                window.removeEventListener('mouseup', onMouseUp);
-                img.removeEventListener('mouseup', onMouseUp);
-                this.isDragging = false;
-            };
-
-            // onDragStart said no: the piece stays where it is
-            const cancelDrag = () => {
-                stopListening();
-                img.classList.remove('dragging');
-                ['position', 'zIndex', 'width', 'height'].forEach(property => { img.style[property] = ''; });
-                DragOptimizations.cleanupAfterDrag(img);
-                from.deselect();
-            };
-
-            const onMouseUp = () => {
-                // Clean up visual feedback
-                previousHighlight?.dehighlight();
-                stopListening();
-
-                // If this was just a click, don't interfere
-                if (!isDragging) {
-                    return;
-                }
-
-
-                // Clean up drag state
-                img.style.zIndex = '20';
-                img.classList.remove('dragging');
-                img.style.willChange = 'auto';
-                
-                // Clean up drag optimizations that might interfere with click
-                DragOptimizations.cleanupAfterDrag(img);
-
-                // Ensure clicked state is clean before handling drop
-                // This prevents drag operations from interfering with subsequent clicks
-                this.clicked = null;
-
-                // Handle drop
-                const dropResult = onDrop(originalFrom, to, piece);
-                const isTrashDrop = !to && (this.config.dropOffBoard === 'trash' || dropResult === 'trash');
-
-                if (isTrashDrop) {
-                    this._handleTrashDrop(originalFrom, onRemove);
-                } else if (!to) {
-                    // Reset piece position instantly for snapback
-                    img.style.position = '';
-                    img.style.left = '';
-                    img.style.top = '';
-                    img.style.transform = '';
-                    img.style.width = '';
-                    img.style.height = '';
-                    
-                    // Clean up drag optimizations
-                    DragOptimizations.cleanupAfterDrag(img);
-
-                    this._handleSnapback(originalFrom, piece, onSnapback);
-                    this._cleanupAfterFailedMove(originalFrom);
-                } else {
-                    // Handle drop like a click - simple and reliable
-                    this._handleDrop(originalFrom, to, piece, onMove, onSnapback);
-                }
-            };
-
-            // Attach event listeners
-            window.addEventListener('mouseup', onMouseUp, { once: true });
-            document.addEventListener('mousemove', onMouseMove);
-            img.addEventListener('mouseup', onMouseUp, { once: true });
-        };
+    /** @returns {Square|null} */
+    _squareOf(event) {
+        const element = event.target.closest?.('.square[data-square]');
+        return element ? this.boardService.getSquare(element.dataset.square) : null;
     }
 
-    /**
-     * Handles trash drop (piece removal)
-     * @private
-     * @param {Square} fromSquare - Source square
-     * @param {Function} onRemove - Callback to remove piece
-     */
-    _handleTrashDrop(fromSquare, onRemove) {
-        // Clear visual states
-        this.boardService.applyToAllSquares('unmoved');
-        this.boardService.applyToAllSquares('removeHint');
-        fromSquare.deselect();
-        
-        // Reset clicked state
-        this.clicked = null;
+    // --- Clicks ---
 
-        if (onRemove) {
-            onRemove(fromSquare);
-        }
-        
-        logger.debug('EventService: Trash drop executed, state cleaned up');
-    }
-
-    /**
-     * Handles snapback animation
-     * @private
-     * @param {Square} fromSquare - Source square
-     * @param {Piece} piece - Piece to snapback
-     * @param {Function} onSnapback - Snapback callback
-     */
-    _handleSnapback(fromSquare, piece, onSnapback) {
-        if (fromSquare && fromSquare.piece) {
-            if (onSnapback) {
-                onSnapback(fromSquare, piece);
-            }
-        }
-        
-        // Always cleanup state after snapback
-        logger.debug('EventService: Snapback executed, cleaning up state');
-    }
-
-    /**
-     * Handles successful drop
-     * @private
-     * @param {Square} fromSquare - Source square
-     * @param {Square} toSquare - Target square
-     * @param {Piece} piece - Piece being dropped
-     * @param {Function} onMove - Move callback
-     * @param {Function} onSnapback - Snapback callback
-     */
-    _handleDrop(fromSquare, toSquare, piece, onMove, onSnapback) {
-        
-        // CRITICAL FIX: Prevent multiple simultaneous drop operations
-        if (this.isAnimating || this._isProcessingDrop) {
+    _onClick(event) {
+        const square = this._squareOf(event);
+        if (!square) return;
+        event.stopPropagation();
+        // The click a browser sends at the end of a drag
+        if (this._deaf) {
+            this._deaf = false;
             return;
         }
-        
-        // Set processing flag to prevent interference
-        this._isProcessingDrop = true;
-        
-        const cleanup = () => {
-            this._isProcessingDrop = false;
-        };
-        
-        // The core issue is state management. A drop action should be atomic.
-        // It either succeeds or fails, and the state should be cleaned completely afterward.
-        // We should not be setting `this.clicked` here at all.
-
-        try {
-            // Check for promotion first, as it's a special case.
-            if (this.moveService.requiresPromotion(new Move(fromSquare, toSquare))) {
-            logger.debug('Drag move requires promotion:', fromSquare.id, '->', toSquare.id);
-
-            this.moveService.setupPromotion(
-                new Move(fromSquare, toSquare),
-                this.boardService.squares,
-                (selectedPromotion) => {
-                    logger.debug('Drag promotion selected:', selectedPromotion);
-                    this.boardService.applyToAllSquares('removePromotion');
-                    this.boardService.applyToAllSquares('removeCover');
-
-                    // Attempt the move with promotion.
-                    const moveResult = onMove(fromSquare, toSquare, selectedPromotion, true);
-                    if (moveResult) {
-                        this._schedulePromotionPieceReplacement(toSquare, selectedPromotion);
-                        this._cleanupAfterSuccessfulMove(fromSquare);
-                    } else {
-                        this._handleSnapback(fromSquare, piece, onSnapback);
-                        this._cleanupAfterFailedMove(fromSquare);
-                    }
-                    cleanup();
-                },
-                () => {
-                    logger.debug('Drag promotion cancelled');
-                    this.boardService.applyToAllSquares('removePromotion');
-                    this.boardService.applyToAllSquares('removeCover');
-                    this._handleSnapback(fromSquare, piece, onSnapback);
-                    this._cleanupAfterFailedMove(fromSquare);
-                    cleanup();
-                }
-            );
-        } else {
-            // Regular move.
-            const moveSuccess = onMove(fromSquare, toSquare, null, true);
-
-            if (moveSuccess) {
-                this._cleanupAfterSuccessfulMove(fromSquare);
-            } else {
-                this._handleSnapback(fromSquare, piece, onSnapback);
-                this._cleanupAfterFailedMove(fromSquare);
-            }
-            cleanup();
-        }
-        } catch (error) {
-            console.error('Error in _handleDrop:', error);
-            cleanup();
-        }
+        this.chessboard.accessibilityService.follow(square);
+        if (this.config.clickable) this.press(square);
     }
 
     /**
-     * Cleans up visual state after a SUCCESSFUL move
-     * @private
-     * @param {Square} fromSquare - Source square
+     * A square was pressed: picks its piece up, or puts down the one picked before
+     * @param {Square} square
+     * @returns {boolean} A move was played
      */
-    _cleanupAfterSuccessfulMove(fromSquare) {
-        // Always reset interaction state after any successful move (drag or click)
-        this.clicked = null;
-        this.isDragging = false;
-        
-        // Clear specific visual states related to the move
-        if (fromSquare) {
-            fromSquare.deselect();
-        }
-        
-        // Clean up ALL visual elements after a successful move
-        // This includes removing old move highlights to keep the board clean
-        this.boardService.applyToAllSquares('removeHint');
-        this.boardService.applyToAllSquares('dehighlight');
-        this.boardService.applyToAllSquares('removePromotion');
-        this.boardService.applyToAllSquares('removeCover');
-        
-        logger.debug('EventService: All visual state cleaned up after SUCCESSFUL move');
-    }
-
-    /**
-     * Cleans up visual state after a FAILED move (snapback, invalid move)
-     * @private
-     * @param {Square} fromSquare - Source square
-     */
-    _cleanupAfterFailedMove(fromSquare) {
-        // Reset interaction state but be more conservative with visual cleanup
-        this.clicked = null;
-        this.isDragging = false;
-        
-        // Clean specific visual elements related to failed operation
-        this.boardService.applyToAllSquares('removePromotion');
-        this.boardService.applyToAllSquares('removeCover');
-        this.boardService.applyToAllSquares('removeHint');
-        
-        // Only deselect the specific square that failed
-        if (fromSquare) {
-            fromSquare.deselect();
-        }
-        
-        // Don't aggressively clear all highlights - preserve move history
-        // this.boardService.applyToAllSquares('dehighlight');
-        
-        logger.debug('EventService: Conservative cleanup after FAILED move');
-    }
-
-    /**
-     * Animates piece to center of target square (visual only)
-     * @private
-     * @param {Piece} piece - Piece to animate
-     * @param {Square} targetSquare - Target square
-     * @param {Function} callback - Callback when animation completes
-     */
-    _animatePieceToCenter(piece, targetSquare, callback = null) {
-        if (!piece || !targetSquare) {
-            if (callback) callback();
-            return;
-        }
-
-        const duration = this.config.dropCenterTime;
-
-        // Get current position of piece element
-        const sourceRect = piece.element.getBoundingClientRect();
-        const targetRect = targetSquare.element.getBoundingClientRect();
-
-        const x_start = sourceRect.left + sourceRect.width / 2;
-        const y_start = sourceRect.top + sourceRect.height / 2;
-        const x_end = targetRect.left + targetRect.width / 2;
-        const y_end = targetRect.top + targetRect.height / 2;
-        const dx = x_end - x_start;
-        const dy = y_end - y_start;
-
-        if (Math.abs(dx) < 1 && Math.abs(dy) < 1) {
-            // Already centered, just reset styles
-            piece.element.style.position = '';
-            piece.element.style.left = '';
-            piece.element.style.top = '';
-            piece.element.style.transform = '';
-            piece.element.style.zIndex = '';
-            if (callback) callback();
-            return;
-        }
-
-        const keyframes = [
-            { transform: 'translate(0, 0)' },
-            { transform: `translate(${dx}px, ${dy}px)` }
-        ];
-
-        if (piece.element.animate) {
-            const animation = piece.element.animate(keyframes, {
-                duration: duration,
-                easing: 'ease',
-                fill: 'none'  // Don't keep the final position
-            });
-
-            animation.onfinish = () => {
-                // Defensive: check if element still exists
-                if (!piece.element) {
-                    if (callback) callback();
-                    return;
-                }
-                // Reset all drag-related styles to let default CSS handle positioning
-                piece.element.style.position = '';
-                piece.element.style.left = '';
-                piece.element.style.top = '';
-                piece.element.style.transform = '';
-                piece.element.style.zIndex = '';
-                piece.element.style.transition = '';
-
-                if (callback) callback();
-            };
-        } else {
-            // Fallback for browsers without Web Animations API
-            piece.element.style.transition = `transform ${duration}ms ease`;
-            piece.element.style.transform = `translate(${dx}px, ${dy}px)`;
-
-            setTimeout(() => {
-                // Defensive: check if element still exists
-                if (!piece.element) {
-                    if (callback) callback();
-                    return;
-                }
-                // After animation, reset ALL positioning styles and let CSS handle centering
-                piece.element.style.position = 'relative';
-                piece.element.style.left = '0';
-                piece.element.style.top = '0';
-                piece.element.style.transform = 'translate(-50%, -50%)';
-                piece.element.style.zIndex = '20';
-                piece.element.style.transition = 'none';
-
-                if (callback) callback();
-            }, duration);
-        }
-    }
-
-    /**
-     * Handles square click events
-     * @param {Square} square - Clicked square
-     * @param {Function} onMove - Move callback
-     * @param {Function} onSelect - Select callback
-     * @param {Function} onDeselect - Deselect callback
-     * @param {boolean} [animate=true] - Whether to animate the move
-     * @param {boolean} [dragged=false] - Whether this was triggered by drag
-     * @returns {boolean} True if move was successful
-     */
-    onClick(square, onMove, onSelect, onDeselect, animate = true, dragged = false) {
-        // Always ensure we're not in dragging state during click operations
-        this.isDragging = false;
-        
-        // If we're animating, ignore the click to prevent state corruption
-        if (this.isAnimating) {
-            logger.debug('EventService.onClick: Ignoring click during animation');
+    press(square) {
+        const board = this.chessboard;
+        if (this.promotion) {
+            this.promotion.cancel();
             return false;
         }
-        
-        logger.debug('=== EventService.onClick START ===');
-        logger.debug('EventService.onClick: square =', square.id, 'clicked =', this.clicked?.id || 'none', 'isAnimating =', this.isAnimating);
-        logger.debug('EventService.onClick: Square piece =', square.piece ? `${square.piece.color}${square.piece.type}` : 'empty');
-        logger.debug('EventService.onClick: Clicked square piece =', this.clicked?.piece ? `${this.clicked.piece.color}${this.clicked.piece.type}` : (this.clicked ? 'empty' : 'none'));
-
-        let from = this.clicked;
-        let promotion = null;
-
-        // Handle promotion state
-        if (this.promoting) {
-            if (this.promoting === 'none') {
-                from = null;
-            } else {
-                promotion = this.promoting;
+        const from = this.clicked;
+        if (from === square) {
+            board._clearVisualState();
+            return false;
+        }
+        if (from) {
+            if (board._isPremove(from)) {
+                if (board._setPremove(from, square)) return false;
+            } else if (this._askPromotion(from, square)) {
+                return false;
+            } else if (board._onMove(from, square)) {
+                return true;
             }
+            board._clearVisualState();
+        }
+        if (this.moveService.canMove(square) || board._isPremove(square)) {
+            board.cancelPremove();
+            this.clicked = square;
+            board._select(square);
+        }
+        return false;
+    }
 
-            this.promoting = false;
+    _onHover(event, over) {
+        if (!this.config.hints || this.clicked || this._drag) return;
+        // From the piece to its own square is not a way out
+        if (event.relatedTarget?.nodeType === 1 && this._squareOf({ target: event.relatedTarget }) === this._squareOf(event)) return;
+        const square = this._squareOf(event);
+        if (!square) return;
+        if (over) this.chessboard._hintMoves(square);
+        else this.chessboard._clearHints();
+    }
+
+    // --- Drags ---
+
+    _onMouseDown(event) {
+        if (event.button === 2 && this.config.drawable) {
+            this._startPen(event);
+            return;
+        }
+        if (event.button) return;
+        if (this.config.drawable) this.chessboard._clearDrawing();
+        const square = this._squareOf(event);
+        if (!event.target.classList?.contains('piece') || !square) return;
+        // No selection of the page while the mouse moves
+        event.preventDefault();
+        if (!this._grab(square, event, SLIP.mouse)) return;
+        const { _drag: drag } = this;
+        this._track(document, 'mousemove', (e) => this._carry(drag, e));
+        this._track(window, 'mouseup', (e) => this._letGo(drag, e));
+    }
+
+    /** A finger or a pen. The mouse has its own events, which pages also send by themselves */
+    _onPointerDown(event) {
+        this._deaf = false;
+        if (event.pointerType === 'mouse' || !event.isPrimary) return;
+        const square = this._squareOf(event);
+        if (!square || !event.target.classList?.contains('piece') || !this._grab(square, event, SLIP.touch)) return;
+        const { _drag: drag } = this;
+        const mine = (handler) => (e) => e.pointerId === event.pointerId && handler(e);
+        this._track(document, 'pointermove', mine((e) => this._carry(drag, e)));
+        this._track(window, 'pointerup', mine((e) => this._letGo(drag, e)));
+        this._track(window, 'pointercancel', mine(() => this._giveUp(drag)));
+    }
+
+    /** Listens for as long as this drag lasts */
+    _track(target, type, handler) {
+        target.addEventListener(type, handler);
+        this._drag.stop.push(() => target.removeEventListener(type, handler));
+    }
+
+    _grab(square, { clientX, clientY }, slip) {
+        if (!this.config.draggable || this._drag || this.promotion || !square.piece) return false;
+        if (!this.moveService.canMove(square) && !this.chessboard._isPremove(square)) return false;
+        this._drag = { square, piece: square.piece, x: clientX, y: clientY, slip, on: false, over: null, stop: [] };
+        return true;
+    }
+
+    _carry(drag, { clientX, clientY }) {
+        if (this._drag !== drag) return;
+        const { square, piece } = drag;
+        // The position changed under the hand
+        if (!piece.element || square.piece !== piece) {
+            this._giveUp(drag);
+            return;
+        }
+        if (!drag.on) {
+            if (Math.abs(clientX - drag.x) <= drag.slip && Math.abs(clientY - drag.y) <= drag.slip) return;
+            if (!this._lift(drag)) return;
+        }
+
+        // From where the square is now: the page may have scrolled
+        const home = square.element.getBoundingClientRect();
+        drag.offset = { x: clientX - home.left - home.width / 2, y: clientY - home.top - home.height / 2 };
+        piece.element.style.transform = `translate(${drag.offset.x}px, ${drag.offset.y}px)`;
+
+        const board = this.boardService.element;
+        const frame = board.getBoundingClientRect();
+        const id = this.coordinateService.pixelToSquareID(clientX - frame.left, clientY - frame.top, board);
+        const over = id ? this.boardService.getSquare(id) : null;
+        this.config.onDragMove(square, over, piece);
+        if (over !== drag.over) {
+            drag.over?.dehighlight();
+            over?.highlight();
+            drag.over = over;
+        }
+    }
+
+    /** The piece leaves its square, if the page agrees */
+    _lift(drag) {
+        const { square, piece } = drag;
+        const board = this.chessboard;
+        if (this.config.onDragStart(square, piece) === false) {
+            this._stop(drag);
+            board._clearVisualState();
+            return false;
+        }
+        drag.on = true;
+        board._clearVisualState();
+        board.cancelPremove();
+        board._select(square);
+        piece.element.getAnimations?.().forEach((animation) => animation.cancel());
+        piece.element.classList.add('dragging');
+        return true;
+    }
+
+    _letGo(drag) {
+        if (this._drag !== drag) return;
+        const { square: from, over: to, piece } = drag;
+        this._stop(drag);
+        if (!drag.on) return;
+        this._deafen();
+
+        const board = this.chessboard;
+        const settle = () => {
+            if (!piece.element) return;
+            piece.element.classList.remove('dragging');
+            piece.element.style.transform = '';
+        };
+        const back = () => {
+            settle();
+            board._clearVisualState();
+            board._onSnapback(from, piece, drag.offset);
+        };
+
+        const answer = this.config.onDrop(from, to, piece);
+        if (from.piece !== piece) {
+            // The page has already made something else of it
+            settle();
+            board._clearVisualState();
+        } else if (!to && (this.config.dropOffBoard === 'trash' || answer === 'trash')) {
+            settle();
+            board._clearVisualState();
+            board._onRemove(from);
+        } else if (!to || to === from) {
+            back();
+        } else if (board._isPremove(from)) {
+            settle();
+            board._clearVisualState();
+            if (!board._setPremove(from, to)) board._onSnapback(from, piece, drag.offset);
+        } else if (this.moveService.requiresPromotion(new Move(from, to))) {
+            settle();
+            this._askPromotion(from, to, () => board._onSnapback(from, piece, { x: 0, y: 0 }));
+        } else {
+            settle();
+            if (!board._onMove(from, to, null, true, true)) back();
+        }
+    }
+
+    /** The drag ends with nothing done */
+    _giveUp(drag) {
+        if (this._drag !== drag) return;
+        const { square, piece } = drag;
+        this._stop(drag);
+        if (!drag.on) return;
+        this._deafen();
+        if (piece.element) {
+            piece.element.classList.remove('dragging');
+            piece.element.style.transform = '';
+        }
+        this.chessboard._clearVisualState();
+        if (square.piece === piece) this.chessboard._onSnapback(square, piece, drag.offset);
+    }
+
+    _stop(drag) {
+        drag.stop.forEach((stop) => stop());
+        drag.over?.dehighlight();
+        this._drag = null;
+    }
+
+    /** The click that may follow a drag is not one. It comes at once, or not at all */
+    _deafen() {
+        this._deaf = true;
+        setTimeout(() => { this._deaf = false; }, 0);
+    }
+
+    // --- Arrows, with the right button ---
+
+    _startPen(event) {
+        const from = this._squareOf(event);
+        if (!from || this._pen) return;
+        event.preventDefault();
+        const { shapeService, boardService } = this.chessboard;
+        const color = penColor(event);
+        let to = from;
+        const board = boardService.element;
+        const follow = ({ clientX, clientY }) => {
+            const frame = board.getBoundingClientRect();
+            const id = this.coordinateService.pixelToSquareID(clientX - frame.left, clientY - frame.top, board);
+            const over = id ? boardService.getSquare(id) : null;
+            if (over === to) return;
+            to = over;
+            shapeService.draw(to ? { from: from.id, to: to.id, color } : undefined);
+        };
+        const stop = () => {
+            document.removeEventListener('mousemove', follow);
+            window.removeEventListener('mouseup', end);
+            this._pen = null;
+        };
+        const end = () => {
+            stop();
+            shapeService.draw();
+            if (!to) return;
+            shapeService.toggle(to === from ? { from: from.id, color } : { from: from.id, to: to.id, color });
+            this.config.onShapes(shapeService.get());
+        };
+        this._pen = { stop };
+        document.addEventListener('mousemove', follow);
+        window.addEventListener('mouseup', end);
+        shapeService.draw({ from: from.id, color });
+    }
+
+    // --- Keys ---
+
+    _onFocus(event) {
+        const square = this._squareOf(event);
+        if (square) this.chessboard.accessibilityService.moveTo(square);
+    }
+
+    _onKeyDown(event) {
+        const { accessibilityService: access } = this.chessboard;
+        const square = this._squareOf(event);
+        if (!square || !access.at || event.defaultPrevented) return;
+
+        if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            if (event.repeat) return;
+            this._pressByKey(square);
+        } else if (event.key === 'Escape') {
+            if (this.promotion) this.promotion.cancel();
+            else if (this.clicked) this.chessboard._clearVisualState();
+            else if (!this.chessboard.cancelPremove()) return;
+            event.preventDefault();
+        } else {
+            const to = access.destination(event);
+            if (!to) return;
+            event.preventDefault();
+            access.moveTo(to, true);
+        }
+    }
+
+    _pressByKey(square) {
+        const { accessibilityService: access } = this.chessboard;
+        if (this.promotion) {
+            const kind = this.promotion.choices[square.id];
+            if (kind) this.promotion.choose(kind);
+            else this.promotion.cancel();
+            return;
+        }
+        const from = this.clicked;
+        const played = this.press(square);
+        if (from && from !== square && !played && !this.clicked && !this.promotion && !this.chessboard.getPremove()) {
+            access.say(access.labels.illegal);
+        } else if (this.clicked === square) {
+            const targets = this.boardService.list().filter((one) => one.hasHint()).map(({ id }) => id);
+            access.say(`${square.element.getAttribute('aria-label')}. ${access.labels.targets(targets)}`);
+        } else if (this.promotion) {
+            access.say(access.labels.promotion);
+        }
+    }
+
+    // --- Promotion ---
+
+    /**
+     * Asks which piece a pawn becomes, if that is what this move does
+     * @param {Square} from
+     * @param {Square} to
+     * @param {Function} [onCancel]
+     * @returns {boolean} It was asked
+     */
+    _askPromotion(from, to, onCancel) {
+        const move = new Move(from, to);
+        if (!this.moveService.requiresPromotion(move)) return false;
+        const board = this.chessboard;
+        const close = () => {
+            this.promotion = null;
             this.boardService.applyToAllSquares('removePromotion');
             this.boardService.applyToAllSquares('removeCover');
-        }
-
-        // No source square selected
-        if (!from) {
-            logger.debug('EventService.onClick: No source square, checking if can move:', square.id);
-            if (this.moveService.canMove(square)) {
-                logger.debug('EventService.onClick: Can move! Setting clicked to:', square.id);
-                this.clicked = square;
-                if (this.config.clickable) {
-                    // Ensure visual selection happens after state is set
-                    onSelect(square);
-                    logger.debug('EventService.onClick: Square selected visually:', square.id);
-                }
-                logger.debug('EventService.onClick: After setting, clicked =', this.clicked?.id || 'none');
-                return false;
-            } else {
-                logger.debug('EventService.onClick: Cannot move square:', square.id);
-                return false;
+        };
+        const cancel = () => {
+            close();
+            board._clearVisualState();
+            onCancel?.();
+        };
+        const choose = (kind) => {
+            close();
+            if (!board._onMove(from, to, kind)) {
+                board._clearVisualState();
+                onCancel?.();
             }
-        }
-
-        logger.debug('EventService.onClick: We have a source square:', from.id, 'target:', square.id);
-
-        // Clicking same square - deselect
-        if (this.clicked === square) {
-            onDeselect(square);
-            this.clicked = null;
-            return false;
-        }
-
-        // Check if move requires promotion
-        if (!promotion && this.moveService.requiresPromotion(new Move(from, square))) {
-            logger.debug('Move requires promotion:', from.id, '->', square.id);
-
-            // Set up promotion UI
-            this.moveService.setupPromotion(
-                new Move(from, square),
-                this.boardService.squares,
-                (selectedPromotion) => {
-                    logger.debug('Promotion selected:', selectedPromotion);
-
-                    // Clear promotion UI first
-                    this.boardService.applyToAllSquares('removePromotion');
-                    this.boardService.applyToAllSquares('removeCover');
-
-                    // Execute the move with promotion
-                    const moveResult = onMove(from, square, selectedPromotion, animate);
-
-                    if (moveResult) {
-                        // After a successful promotion move, we need to replace the piece
-                        // after the drop animation completes
-                        this._schedulePromotionPieceReplacement(square, selectedPromotion);
-
-                        onDeselect(from);
-                        this.clicked = null;
-                    }
-                },
-                () => {
-                    logger.debug('Promotion cancelled');
-
-                    // Clear promotion UI on cancel
-                    this.boardService.applyToAllSquares('removePromotion');
-                    this.boardService.applyToAllSquares('removeCover');
-
-                    onDeselect(from);
-                    this.clicked = null;
-                }
-            );
-            return false;
-        }
-
-        // Attempt to make move
-        logger.debug('EventService.onClick: Attempting move from', from.id, 'to', square.id);
-        logger.debug('EventService.onClick: Current game state before move attempt');
-        const moveResult = onMove(from, square, promotion, animate);
-
-        if (moveResult) {
-            // Move successful
-            logger.debug('EventService.onClick: Move successful');
-            onDeselect(from);
-            this.clicked = null;
-            logger.debug('=== EventService.onClick END (move successful) ===');
-            return true;
-        } else {
-            // Move failed - deselect current and try to select new piece
-            logger.debug('EventService.onClick: Move failed from', from.id, 'to', square.id, '- resetting state');
-            
-            // Always deselect the current piece first
-            onDeselect(from);
-            this.clicked = null;
-            this.isDragging = false;
-            
-            // Clear move-related visual states but preserve highlights
-            this.boardService.applyToAllSquares('removeHint');
-            
-            // Now check if the target square has a piece we can move and select it
-            if (this.moveService.canMove(square)) {
-                logger.debug('EventService.onClick: Can select new piece at', square.id);
-                
-                this.clicked = square;
-                if (this.config.clickable) {
-                    onSelect(square);
-                    logger.debug('EventService.onClick: New piece selected visually:', square.id);
-                }
-                logger.debug('EventService.onClick: New piece selected at', square.id);
-            } else {
-                logger.debug('EventService.onClick: Cannot select piece at', square.id, '- staying deselected');
-            }
-            
-            logger.debug('=== EventService.onClick END (move failed) ===');
-            return false;
-        }
+        };
+        const choices = this.moveService.setupPromotion(move, this.boardService.squares, choose, cancel);
+        this.promotion = { from, to, choices, choose, cancel, close };
+        board._clearHints();
+        board.accessibilityService.refresh();
+        return true;
     }
 
-    /**
-     * Schedules piece replacement after promotion animation
-     * @private
-     * @param {Square} square - Target square
-     * @param {string} promotionPiece - Piece to promote to
-     */
-    _schedulePromotionPieceReplacement(square, promotionPiece) {
-        // Mark that we're doing a promotion to prevent interference
-        this.chessboard._isPromoting = true;
+    /** The question makes no sense any more: the position is another */
+    closePromotion() { this.promotion?.close(); }
 
-        // Use a more robust approach: poll for the piece to be present
-        this._waitForPieceAndReplace(square, promotionPiece, 0);
-    }
+    // --- The rest ---
 
-    /**
-     * Waits for piece to be present and then replaces it
-     * @private
-     * @param {Square} square - Target square
-     * @param {string} promotionPiece - Piece to promote to
-     * @param {number} attempt - Current attempt number
-     */
-    _waitForPieceAndReplace(square, promotionPiece, attempt) {
-        const maxAttempts = 20; // Maximum 1 second of waiting (20 * 50ms)
-        const targetSquare = this.boardService.getSquare(square.id);
+    setClicked(square) { this.clicked = square; }
 
-        if (!targetSquare) {
-            logger.warn('Target square not found:', square.id);
-            this.chessboard._isPromoting = false;
-            return;
-        }
+    getClicked() { return this.clicked; }
 
-        // Check if piece is present and ready
-        if (targetSquare.piece && targetSquare.piece.element) {
-            logger.debug('Piece found on', square.id, 'after', attempt, 'attempts');
-            this._replacePromotionPiece(square, promotionPiece);
-
-            // Allow normal updates again after transformation
-            setTimeout(() => {
-                this.chessboard._isPromoting = false;
-                logger.debug('Promotion protection ended');
-                // Force a board update to ensure everything is correctly synchronized
-                this.chessboard._updateBoardPieces(false);
-            }, 400); // Wait for transformation animation to complete
-
-            return;
-        }
-
-        // If piece not found and we haven't exceeded max attempts, try again
-        if (attempt < maxAttempts) {
-            setTimeout(() => {
-                this._waitForPieceAndReplace(square, promotionPiece, attempt + 1);
-            }, 50);
-        } else {
-            logger.warn('Failed to find piece for promotion after', maxAttempts, 'attempts');
-            this.chessboard._isPromoting = false;
-
-            // Force a board update to recover from the failed promotion
-            this.chessboard._updateBoardPieces(false);
-        }
-    }
-
-    /**
-     * Replaces the piece on the square with the promotion piece
-     * @private
-     * @param {Square} square - Target square
-     * @param {string} promotionPiece - Piece to promote to
-     */
-    _replacePromotionPiece(square, promotionPiece) {
-        logger.debug('Replacing piece on', square.id, 'with', promotionPiece);
-
-        // Get the target square from the board service
-        const targetSquare = this.boardService.getSquare(square.id);
-        if (!targetSquare) {
-            logger.debug('Target square not found:', square.id);
-            return;
-        }
-
-        // Get the game state to determine the correct piece color
-        const gameState = this.chessboard.positionService.getGame();
-        const gamePiece = gameState.get(targetSquare.id);
-
-        if (!gamePiece) {
-            logger.debug('No piece found in game state for', targetSquare.id);
-            return;
-        }
-
-        // Get the current piece on the square
-        const currentPiece = targetSquare.piece;
-
-        if (!currentPiece) {
-            logger.warn('No piece found on target square for promotion');
-
-            // Try to recover by creating a new piece
-            const pieceId = promotionPiece + gamePiece.color;
-            const piecePath = this.chessboard.pieceService.getPiecePath(pieceId);
-
-            const newPiece = new Piece(
-                gamePiece.color,
-                promotionPiece,
-                piecePath
-            );
-
-            // Place the new piece on the square
-            targetSquare.putPiece(newPiece);
-
-            // Set up drag functionality
-            const dragFunction = this.chessboard._createDragFunction.bind(this.chessboard);
-            newPiece.setDrag(dragFunction(targetSquare, newPiece));
-
-            logger.debug('Created new promotion piece:', pieceId, 'on', targetSquare.id);
-            return;
-        }
-
-        // Create the piece ID and get the path
-        const pieceId = promotionPiece + gamePiece.color;
-        const piecePath = this.chessboard.pieceService.getPiecePath(pieceId);
-
-        logger.debug('Transforming piece to:', pieceId, 'with path:', piecePath);
-
-        // Use the new smooth transformation animation
-        currentPiece.transformTo(
-            promotionPiece,
-            piecePath,
-            300, // Duration of the transformation animation
-            () => {
-                // After transformation, set up drag functionality
-                const dragFunction = this.chessboard._createDragFunction.bind(this.chessboard);
-                currentPiece.setDrag(dragFunction(targetSquare, currentPiece));
-
-                // Ensure hints are properly updated after promotion
-                if (this.config.hints && this.chessboard.moveService) {
-                    setTimeout(() => {
-                        this.chessboard.moveService.clearCache();
-                    }, 100);
-                }
-
-                logger.debug('Successfully transformed piece on', targetSquare.id, 'to', pieceId);
-            }
-        );
-    }
-
-    /**
-     * Sets the clicked square
-     * @param {Square|null} square - Square to set as clicked
-     */
-    setClicked(square) {
-        this.clicked = square;
-    }
-
-    /**
-     * Gets the currently clicked square
-     * @returns {Square|null} Currently clicked square
-     */
-    getClicked() {
-        return this.clicked;
-    }
-
-    /**
-     * Sets the promotion state
-     * @param {string|boolean} promotion - Promotion piece type or false
-     */
-    setPromoting(promotion) {
-        this.promoting = promotion;
-    }
-
-    /**
-     * Gets the promotion state
-     * @returns {string|boolean} Current promotion state
-     */
-    getPromoting() {
-        return this.promoting;
-    }
-
-    /**
-     * Sets the animation state
-     * @param {boolean} isAnimating - Whether animations are in progress
-     */
-    setAnimating(isAnimating) {
-        this.isAnimating = isAnimating;
-    }
-
-    /**
-     * Gets the animation state
-     * @returns {boolean} Whether animations are in progress
-     */
-    getAnimating() {
-        return this.isAnimating;
-    }
-
-    /**
-     * Removes all existing event listeners
-     */
     removeListeners() {
-        this.eventListeners.forEach((listeners, squareId) => {
-            listeners.forEach(({ element, type, handler }) => {
-                element.removeEventListener(type, handler);
-            });
-        });
-
-        this.eventListeners.clear();
+        this._listeners.forEach((stop) => stop());
+        this._listeners = [];
     }
 
-    /**
-     * Removes all event listeners
-     */
-    removeAllListeners() {
-        this.eventListeners.forEach((listeners, squareId) => {
-            listeners.forEach(({ element, type, handler }) => {
-                element.removeEventListener(type, handler);
-            });
-        });
+    removeAllListeners() { this.removeListeners(); }
 
-        this.eventListeners.clear();
-    }
-
-    /**
-     * Cleans up resources
-     */
     destroy() {
-        this.removeAllListeners();
+        this.removeListeners();
+        if (this._drag) this._stop(this._drag);
+        this._pen?.stop();
         this.clicked = null;
-        this.promoting = false;
-        this.isAnimating = false;
-        this.isDragging = false;
+        this.promotion = null;
     }
 }

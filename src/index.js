@@ -2,7 +2,7 @@
  * Chessboard.js - A beautiful, customizable chessboard widget
  * Main entry point for the library
  * 
- * @version 2.4.0
+ * @version 2.5.0
  * @author alepot55
  * @license ISC
  */
@@ -86,7 +86,7 @@ import { Chessboard as ChessboardClass } from './core/index.js';
 export default ChessboardClass;
 
 // Version information
-export const version = '2.4.0';
+export const version = '2.5.0';
 export const build = process.env.BUILD_NUMBER || 'dev';
 export const buildDate = process.env.BUILD_DATE || new Date().toISOString();
 

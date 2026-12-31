@@ -80,7 +80,7 @@
     "test": "jest --config config/jest.config.js && node --test core/board.test.js",
     "test:watch": "jest --config config/jest.config.js --watch",
     "test:coverage": "jest --config config/jest.config.js --coverage",
-    "test:browser": "node --test \"tests/browser/*.test.js\"",
+    "test:browser": "node --test --test-concurrency=1 \"tests/browser/*.test.js\"",
     "check": "npm run lint && npm test && npm run build && npm run types && npm run test:browser",
     "prepublishOnly": "npm run check"
   },

@@ -94,6 +94,54 @@ export function Board({ position = "start", onMoveEnd }) {
 
 </details>
 
+## Copy one file instead
+
+[`core/board.js`](core/board.js) is a second, smaller board in one file with no dependency: rules, pieces, style and board, 10 KB gzipped. It is meant to be copied into a project and edited, by a person or by a coding agent. It is a different board from the package, with an API of its own, and the comment at its top is all of its documentation.
+
+```bash
+curl -O https://cdn.jsdelivr.net/npm/@alepot55/chessboardjs@2.5.0/core/board.js
+curl -O https://cdn.jsdelivr.net/npm/@alepot55/chessboardjs@2.5.0/core/board.test.js
+node --test board.test.js
+```
+
+```js
+import { Board, chess, square } from "./board.js"
+
+// King of the hill: a king that reaches the centre wins
+const rules = {
+  ...chess,
+  outcome(position, past) {
+    const king = ["d4", "e4", "d5", "e5"].map((s) => position.board[square(s)]).find((p) => p === "K" || p === "k")
+    return king ? { winner: king === "K" ? "w" : "b", reason: "king of the hill" } : chess.outcome(position, past)
+  },
+}
+
+const board = new Board(document.querySelector("#board"), { rules })
+```
+
+An illegal move throws an error that lists the legal ones, and `String(board)` is the position as text. Take the file for a page that needs its own rules or its own look. Take the package for animations, premoves, arrows, types and updates.
+
+## Variants
+
+```js
+import { Atomic } from "@alepot55/chessboardjs/variants"
+
+const board = new Chessboard({ id: "board", piecesPath: pieces, rules: Atomic })
+
+board.game().outcome() // null while the game goes on
+```
+
+| | |
+| --- | --- |
+| `Chess960` | `Chess960.position(518)` is one of the 960 starts. To castle, the king takes its own rook |
+| `KingOfTheHill`, `ThreeCheck`, `RacingKings` | A king in the centre, a third check or a king on the last row wins |
+| `Antichess` | A capture is a duty, and who has no piece left wins |
+| `Atomic` | A capture takes away the pieces around it |
+| `Horde` | 36 pawns against an army |
+| `Crazyhouse` | A captured piece can be put down again: `board.movePiece("N@f3")`. The board shows no pocket: the page draws it from `board.game().pocket("w")` |
+
+They are classes used like the one of chess.js, so they work without a board too. The tests compare the number of positions they reach with those counted by another implementation. The rules of the variants are a file of their own, 13.4 KB gzipped, and a page that does not import it does not download it.
+
 ## Pieces
 
 <p><picture>
@@ -110,9 +158,9 @@ export function Board({ position = "start", onMoveEnd }) {
 | It does | It does not |
 | --- | --- |
 | Moves by two clicks or taps, by dragging with a mouse or a finger, from the keyboard, and from code | Play against you: it has the rules, no engine |
-| Tells a screen reader what is on each square and each move, in the words you give it | Chess960 or other variants |
+| Tells a screen reader what is on each square and each move, in the words you give it | A pocket to drop pieces from, in Crazyhouse |
 | Castling, en passant, and a choice of piece on promotion | Boards that are not 8 by 8 |
-| Check, checkmate, stalemate and the other draws | Clocks, a list of moves, an evaluation bar |
+| Check, checkmate, stalemate and the other draws, and [eight variants](#variants) | Clocks, a list of moves, an evaluation bar |
 | Undo, redo, FEN, PGN, and the legal moves of a square | |
 | Premoves, arrows and circles, coordinates, the last move and the king in check, when you ask for them | |
 | Follows a container that changes size, and a visitor who asks for less motion | |
@@ -125,11 +173,11 @@ This is on when a hand can move the pieces. If the element has a `role` of its o
 
 ## Next to other boards
 
-Measured in Chromium 159 on 30 December 2026 by [`bench/run.js`](bench/run.js), which does the same to each board: it drags e2 to e4 with a finger, plays it with the keys the board documents, and tries e2 to e5.
+Measured in Chromium 159 on 31 December 2026 by [`bench/run.js`](bench/run.js), which does the same to each board: it drags e2 to e4 with a finger, plays it with the keys the board documents, and tries e2 to e5.
 
 | | Version | Licence | KB | KB with rules | Finger | Keys | Refuses e2 to e5 by itself | Pieces a screen reader is told, of 32 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| **Chessboard.js** | 2.5.0 | ISC | 31.2 | 31.2 | yes | yes | yes | 32 |
+| **Chessboard.js** | 2.5.0 | ISC | 31.7 | 31.7 | yes | yes | yes | 32 |
 | [gchessboard](https://github.com/mganjoo/gchessboard) | 1.4.0 | MIT | 13.9 | 25.8 | yes | yes | no | 32 |
 | [cm-chessboard](https://github.com/shaack/cm-chessboard), with its accessibility extension | 8.15.8 | MIT | 8.4 | 20.3 | yes | yes | no | 32 |
 | [chessground](https://github.com/lichess-org/chessground) | 10.5.0 | GPL-3.0 | 12.2 | 24.1 | yes | no | no | 0 |
@@ -137,7 +185,7 @@ Measured in Chromium 159 on 30 December 2026 by [`bench/run.js`](bench/run.js), 
 
 KB are of JavaScript, minified and gzipped, without pieces and styles. "With rules" adds chess.js to the boards that leave the rules to the page. React is not counted.
 
-The others are smaller, and leave the rules to you: a better choice for a variant, for a position that is only shown, or for a page that already has chess.js. In a React page, react-chessboard is a component and this is not.
+The others are smaller, and leave the rules to you: a better choice for a position that is only shown, or for a page that already has chess.js. In a React page, react-chessboard is a component and this is not.
 
 ## Coming from 2.4.0
 
@@ -166,7 +214,7 @@ Those that move pieces take `{ animate: false }` as last argument.
 
 | Moves | |
 | --- | --- |
-| `movePiece("e2e4")` | Plays the move and returns it. `"e7e8q"` promotes. An illegal move throws |
+| `movePiece("e2e4")` | Plays the move and returns it. `"e7e8q"` promotes, and `"Nf3"` works too. An illegal move throws |
 | `isLegal("e2e4")` | `true` or `false` |
 | `getLegalMoves("e2")` | The moves of one square: `from`, `to`, `san` and more |
 | `undoMove()`, `redoMove()` | The move taken back or played again |
@@ -215,6 +263,7 @@ Each one with its default.
 | `position: "start"` | `"start"`, `"empty"`, a FEN or its first part, or `{ e1: "kw", e8: "kb" }` |
 | `orientation: "w"` | `"w"` or `"b"`, the side at the bottom |
 | `size: "auto"` | Pixels, 50 to 2000, or as large as the container, also when that changes |
+| `rules` | A class from `@alepot55/chessboardjs/variants`. Left out, chess |
 | `coordinates: false` | Letters and numbers along the edge |
 | `piecesPath` | A folder of 12 files. A function or an object that turns `"qw"` into an address works too |
 | `ratio: 0.9` | The part of its square a piece fills |

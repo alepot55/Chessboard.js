@@ -14,7 +14,7 @@ npm run dev              # Watch mode with rollup
 npm run build            # Build all formats (ESM, CJS, UMD, IIFE)
 
 # Testing
-npm test                 # Run Jest tests, in jsdom
+npm test                 # Jest in jsdom, then core/board.test.js with node --test
 npm run test:browser     # What only a browser can tell, on the build in dist. BROWSER_PATH for a browser of your own
 npm run lint             # ESLint
 npm run types            # TypeScript, on tests/types and the build in dist
@@ -60,6 +60,14 @@ The codebase follows a service-oriented facade pattern with four layers:
 ### How a piece moves
 
 `PieceService.draw()` puts every piece on its square first and then draws the way there with the frames of `src/utils/motion.js`. The page is right at any moment, so a movement can be cut short with no repair. An animated change from code waits for the end of the script that asked for it.
+
+### Variants
+
+`src/variants/index.js` extends the `Chess` class once for each variant and is built on its own as `dist/variants.js`. The board takes one as the option `rules` and never imports them. `tests/unit/variants.json` holds node counts made with another implementation: do not write them again from this code.
+
+### The one-file board
+
+`core/board.js` shares nothing with `src` and imports nothing. It is copied into other projects, so it has no build, and the comment at its top is its documentation: change the two together. `core/board.test.js` is copied with it.
 
 ### Compatibility
 

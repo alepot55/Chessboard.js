@@ -1,3 +1,4 @@
+import { Atomic, Chess960, ThreeCheck, variantOf } from '@alepot55/chessboardjs/variants';
 import Chessboard, { type ChessboardOptions, type PlayedMove, createChessboard, Chess } from '@alepot55/chessboardjs';
 import pieces from '@alepot55/chessboardjs/pieces';
 
@@ -26,3 +27,9 @@ board.getPiece('i9');
 board.setMoveStyle('jump');
 // @ts-expect-error An option that is not there
 new Chessboard({ id: 'board', colour: 'w' });
+
+const checks: number = new ThreeCheck().checks().w;
+createChessboard('board', { rules: Atomic, position: Chess960.position(518) });
+console.log(checks, new Atomic().outcome()?.reason, variantOf('Antichess')?.title);
+// @ts-expect-error The name of the game in place of its class
+createChessboard('board', { rules: 'atomic' });

@@ -1162,6 +1162,7 @@ const DEFAULT_CONFIG$1 = Object.freeze({
     coordinates: false,
     keyboard: 'auto',
     labels: {},
+    rules: null,
     drawable: false,
     premove: false,
 
@@ -1317,6 +1318,7 @@ class ChessboardConfig {
         this.piecesPath = config.piecesPath;
 
         this.labels = config.labels || {};
+        this.rules = this._setRules(config.rules);
 
         // Event handlers
         this.onMove = this._validateCallback(config.onMove);
@@ -1632,6 +1634,16 @@ class ChessboardConfig {
     }
 
     /**
+     * The game that is played: nothing for chess, or a class of `@alepot55/chessboardjs/variants`
+     * @private
+     */
+    _setRules(rules) {
+        if (rules === null || rules === undefined) return null;
+        if (typeof rules === 'function' && typeof rules.prototype?.moves === 'function') return rules;
+        throw new ConfigurationError(`rules must be a class such as Atomic, from "@alepot55/chessboardjs/variants", not ${JSON.stringify(rules) ?? typeof rules}`, 'rules', rules);
+    }
+
+    /**
      * Validates and sets transition function
      * @private
      * @param {string|boolean|null} value - Transition function value
@@ -1680,6 +1692,7 @@ class ChessboardConfig {
             coordinates: this.coordinates,
             keyboard: this.keyboard,
             labels: this.labels,
+            rules: this.rules,
             drawable: this.drawable,
             premove: this.premove,
             // Movement configuration
@@ -1990,7 +2003,7 @@ let Move$1 = class Move {
     check() {
         if (this.piece === null) return false;
         if (!(this.piece instanceof Piece)) return false;
-        if (['q', 'r', 'b', 'n', null].indexOf(this.promotion) === -1) return false;
+        if (['q', 'r', 'b', 'n', 'k', null].indexOf(this.promotion) === -1) return false;
         if (!(this.from instanceof Square)) return false;
         if (!(this.to instanceof Square)) return false;
         if (!this.to) return false;
@@ -3413,7 +3426,7 @@ class MoveService {
     }
 
     /**
-     * Lays the four pieces a pawn can become over the squares, and a cover over the others
+     * Lays the pieces a pawn can become over the squares, and a cover over the others
      * @param {Move} move - Move requiring promotion
      * @param {Object} squares - All board squares
      * @param {Function} onSelect - Called with the type of the piece
@@ -3427,7 +3440,7 @@ class MoveService {
         const { color } = move.from.piece;
         const file = move.to.id[0];
         const choices = {};
-        PROMOTION_PIECES.forEach((kind, i) => {
+        (this.config.rules?.promotions || PROMOTION_PIECES).forEach((kind, i) => {
             const id = file + (move.to.row === 8 ? 8 - i : 1 + i);
             const piece = kind + color;
             const path = typeof piecesPath === 'function' ? piecesPath(piece)
@@ -6051,7 +6064,7 @@ class PositionService {
      */
     _convertStringPosition(position) {
         if (position === 'start') {
-            return DEFAULT_STARTING_POSITION;
+            return this.config?.rules?.start || DEFAULT_STARTING_POSITION;
         }
         
         if (STANDARD_POSITIONS[position]) {
@@ -6140,7 +6153,7 @@ class PositionService {
         if (this.game) {
             this.game.load(fen, options);
         } else {
-            this.game = new Chess(fen);
+            this.game = new (this.config?.rules || Chess)(fen);
         }
     }
 
@@ -6159,7 +6172,8 @@ class PositionService {
     lastMove() {
         const move = this.game?._history[this.game._history.length - 1]?.move;
         const name = (square) => BOARD_LETTERS[square & 15] + (8 - (square >> 4));
-        return move ? { from: name(move.from), to: name(move.to) } : null;
+        // A piece put down from the hand comes from no square: it is where it arrived
+        return move ? { from: name(move.drop ? move.to : move.from), to: name(move.to) } : null;
     }
 
     /**
@@ -6168,7 +6182,23 @@ class PositionService {
      * @returns {boolean} True if valid, false otherwise
      */
     validateFen(fen) {
-        return validateFen(fen).ok;
+        return this.whyNot(fen).ok;
+    }
+
+    /**
+     * What the rules of this board say of a FEN
+     * @param {string} fen
+     * @returns {{ ok: boolean, error?: string }}
+     */
+    whyNot(fen) {
+        const { rules } = this.config || {};
+        if (!rules) return validateFen(fen);
+        try {
+            new rules(fen);
+            return { ok: true };
+        } catch (error) {
+            return { ok: false, error: error.message };
+        }
     }
 
     /**
@@ -6628,7 +6658,7 @@ let Chessboard$1 = class Chessboard {
     _markMove(move = this.positionService.lastMove()) {
         this.boardService.applyToAllSquares('unmoved');
         if (!move || !this.config.moveHighlight) return;
-        [move.from, move.to].forEach((id) => this.boardService.getSquare(id).moved());
+        [move.from, move.to].forEach((id) => this.boardService.getSquare(id)?.moved());
     }
 
     /** @private */
@@ -6823,32 +6853,33 @@ let Chessboard$1 = class Chessboard {
      * @returns {boolean}
      */
     redoMove(opts = {}) {
-        const { from, to, promotion } = this._undoneMoves.pop() || {};
-        return from ? this._play({ from, to, ...(promotion && { promotion }) }, opts.animate !== false) : false;
+        const { from, to, promotion, san } = this._undoneMoves.pop() || {};
+        if (!to) return false;
+        // A piece put down from the hand comes from no square
+        return this._play(from ? { from, to, ...(promotion && { promotion }) } : san, opts.animate !== false);
     }
     /**
      * Move a piece from one square to another
-     * @param {string} moveStr - Move in format 'e2e4' or 'e7e8q' (with promotion)
+     * @param {string} moveStr - The squares, 'e2e4' or 'e7e8q', or the name of the move, 'Nf3' or 'N@f3'
      * @param {Object} [opts]
      * @param {boolean} [opts.animate=true]
      * @returns {Object|boolean} Move result or false if invalid
      */
     movePiece(moveStr, opts = {}) {
         const animate = opts.animate !== false;
-        if (typeof moveStr !== 'string' || moveStr.length < 4) {
+        if (typeof moveStr !== 'string') return false;
+        let wanted = moveStr;
+        if (/^[a-h][1-8][a-h][1-8]/i.test(moveStr)) {
+            const promotion = moveStr.length > 4 ? moveStr[4].toLowerCase() : undefined;
+            wanted = { from: moveStr.slice(0, 2), to: moveStr.slice(2, 4), ...(promotion && { promotion }) };
+        } else if (moveStr.length < 4 && !this.moves().some((san) => san.replace(/[+#]/g, '') === moveStr)) {
             return false;
         }
-        const from = moveStr.slice(0, 2);
-        const to = moveStr.slice(2, 4);
-        const promotion = moveStr.length > 4 ? moveStr[4].toLowerCase() : undefined;
-
-        const moveObj = { from, to };
-        if (promotion) moveObj.promotion = promotion;
 
         const undone = this._undoneMoves;
         this._undoneMoves = [];
         try {
-            return this._play(moveObj, animate);
+            return this._play(wanted, animate);
         } catch (error) {
             // Nothing was played, so what was taken back can still be played again
             this._undoneMoves = undone;
@@ -7624,7 +7655,7 @@ let Chessboard$1 = class Chessboard {
     setCastlingRights(color, rights) { return this.positionService.getGame().setCastlingRights(color, rights); }
     setComment(comment) { return this.positionService.getGame().setComment(comment); }
     setHeader(key, value) { return this.positionService.getGame().setHeader(key, value); }
-    validateFen(fen) { return validateFen(fen); }
+    validateFen(fen) { return this.positionService.whyNot(fen); }
 
     highlightSquare(square) { return this.highlight(square); }
     dehighlightSquare(square) { return this.dehighlight(square); }

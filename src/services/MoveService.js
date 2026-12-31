@@ -208,7 +208,7 @@ export class MoveService {
     }
 
     /**
-     * Lays the four pieces a pawn can become over the squares, and a cover over the others
+     * Lays the pieces a pawn can become over the squares, and a cover over the others
      * @param {Move} move - Move requiring promotion
      * @param {Object} squares - All board squares
      * @param {Function} onSelect - Called with the type of the piece
@@ -222,7 +222,7 @@ export class MoveService {
         const { color } = move.from.piece;
         const file = move.to.id[0];
         const choices = {};
-        PROMOTION_PIECES.forEach((kind, i) => {
+        (this.config.rules?.promotions || PROMOTION_PIECES).forEach((kind, i) => {
             const id = file + (move.to.row === 8 ? 8 - i : 1 + i);
             const piece = kind + color;
             const path = typeof piecesPath === 'function' ? piecesPath(piece)

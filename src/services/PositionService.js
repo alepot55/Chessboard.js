@@ -47,7 +47,7 @@ export class PositionService {
      */
     _convertStringPosition(position) {
         if (position === 'start') {
-            return DEFAULT_STARTING_POSITION;
+            return this.config?.rules?.start || DEFAULT_STARTING_POSITION;
         }
         
         if (STANDARD_POSITIONS[position]) {
@@ -136,7 +136,7 @@ export class PositionService {
         if (this.game) {
             this.game.load(fen, options);
         } else {
-            this.game = new Chess(fen);
+            this.game = new (this.config?.rules || Chess)(fen);
         }
     }
 
@@ -155,7 +155,8 @@ export class PositionService {
     lastMove() {
         const move = this.game?._history[this.game._history.length - 1]?.move;
         const name = (square) => BOARD_LETTERS[square & 15] + (8 - (square >> 4));
-        return move ? { from: name(move.from), to: name(move.to) } : null;
+        // A piece put down from the hand comes from no square: it is where it arrived
+        return move ? { from: name(move.drop ? move.to : move.from), to: name(move.to) } : null;
     }
 
     /**
@@ -164,7 +165,23 @@ export class PositionService {
      * @returns {boolean} True if valid, false otherwise
      */
     validateFen(fen) {
-        return validateFen(fen).ok;
+        return this.whyNot(fen).ok;
+    }
+
+    /**
+     * What the rules of this board say of a FEN
+     * @param {string} fen
+     * @returns {{ ok: boolean, error?: string }}
+     */
+    whyNot(fen) {
+        const { rules } = this.config || {};
+        if (!rules) return validateFen(fen);
+        try {
+            new rules(fen);
+            return { ok: true };
+        } catch (error) {
+            return { ok: false, error: error.message };
+        }
     }
 
     /**

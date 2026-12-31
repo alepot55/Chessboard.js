@@ -13,6 +13,9 @@ New:
 - `premove`, with `onPremove`, `getPremove()` and `cancelPremove()`.
 - `drawable`, `shapes()` and `onShapes`: arrows and circles.
 - `coordinates` and `checkHighlight`.
+- `rules`, with `@alepot55/chessboardjs/variants`: Chess960, King of the Hill, Three-check, Antichess, Atomic, Horde, Racing Kings and Crazyhouse.
+- `core/board.js`: a second, smaller board in one file, to copy and edit.
+- `movePiece()` takes `"Nf3"` too.
 - `id` takes an element too.
 - A position can be the first part of a FEN, or `"empty"`.
 - `size: "auto"` follows the container when it changes size.

@@ -31,6 +31,9 @@ const files = {
         write('chessboard.d.ts', types);
         write('chessboard.d.cts', types);
         write('pieces.d.ts', read('src/types/pieces.d.ts'));
+        const rules = read('src/types/variants.d.ts');
+        write('variants.d.ts', rules);
+        write('variants.d.cts', rules.replaceAll("'./chessboard.js'", "'./chessboard.cjs'"));
         write('pieces.d.cts', read('src/types/pieces.d.ts').replace('export default pieces', 'export = pieces'));
     }
 };
@@ -41,7 +44,7 @@ const GLOBAL = 'var Chessboard = ChessboardLib.default; if (typeof window !== "u
 /** For the pages that load the file as it is. The two for bundlers stay readable, and are made small there */
 const small = terser({ format: { comments: /@license/ }, mangle: { keep_classnames: true } });
 
-export default {
+export default [{
     input: 'src/index.js',
     output: [
         { file: 'dist/chessboard.esm.js', format: 'es' },
@@ -59,4 +62,10 @@ export default {
         resolve(),
         files
     ]
-};
+}, {
+    input: 'src/variants/index.js',
+    output: [
+        { file: 'dist/variants.js', format: 'es' },
+        { file: 'dist/variants.cjs', format: 'cjs', exports: 'named' }
+    ]
+}];

@@ -100,6 +100,8 @@ export interface ChessboardOptions {
     /** "auto": when a hand can move the pieces and the element has no role of its own */
     keyboard?: boolean | 'auto';
     labels?: Partial<Labels>;
+    /** Another game: a class of `@alepot55/chessboardjs/variants`. Chess, if it is left out */
+    rules?: RulesClass | null;
 
     moveStyle?: MoveStyle;
     moveTime?: Time;
@@ -393,11 +395,16 @@ export class Chess {
     isStalemate(): boolean;
     isDraw(): boolean;
     isGameOver(): boolean;
+    /** How the game ended, or null */
+    outcome(): { winner: Color | null; reason: string } | null;
     isThreefoldRepetition(): boolean;
     isInsufficientMaterial(): boolean;
     isDrawByFiftyMoves(): boolean;
     perft(depth: number): number;
 }
+
+/** The rules of a game: `Chess`, or a class of `@alepot55/chessboardjs/variants` */
+export type RulesClass = new (fen?: string) => Chess;
 
 export function validateFen(fen: string): { ok: boolean; error?: string };
 

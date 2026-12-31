@@ -141,6 +141,7 @@ const DEFAULT_CONFIG = Object.freeze({
     coordinates: false,
     keyboard: 'auto',
     labels: {},
+    rules: null,
     drawable: false,
     premove: false,
 
@@ -296,6 +297,7 @@ class ChessboardConfig {
         this.piecesPath = config.piecesPath;
 
         this.labels = config.labels || {};
+        this.rules = this._setRules(config.rules);
 
         // Event handlers
         this.onMove = this._validateCallback(config.onMove);
@@ -611,6 +613,16 @@ class ChessboardConfig {
     }
 
     /**
+     * The game that is played: nothing for chess, or a class of `@alepot55/chessboardjs/variants`
+     * @private
+     */
+    _setRules(rules) {
+        if (rules === null || rules === undefined) return null;
+        if (typeof rules === 'function' && typeof rules.prototype?.moves === 'function') return rules;
+        throw new ConfigurationError(`rules must be a class such as Atomic, from "@alepot55/chessboardjs/variants", not ${JSON.stringify(rules) ?? typeof rules}`, 'rules', rules);
+    }
+
+    /**
      * Validates and sets transition function
      * @private
      * @param {string|boolean|null} value - Transition function value
@@ -659,6 +671,7 @@ class ChessboardConfig {
             coordinates: this.coordinates,
             keyboard: this.keyboard,
             labels: this.labels,
+            rules: this.rules,
             drawable: this.drawable,
             premove: this.premove,
             // Movement configuration

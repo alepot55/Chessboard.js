@@ -4,8 +4,9 @@
  * @since 2.0.0
  */
 
-// Re-export from coordinates utility
-export { isValidSquare } from './coordinates.js';
+import { isValidSquare } from './coordinates.js';
+
+export { isValidSquare };
 
 /**
  * Validation cache for performance optimization
@@ -65,7 +66,7 @@ export function isValidPosition(position) {
     // Check for circular references
     try {
         JSON.stringify(position);
-    } catch (error) {
+    } catch {
         return false;
     }
     
@@ -424,15 +425,18 @@ export function batchValidate(items) {
                 return { ...item, valid: isValidSquare(value) };
             case 'position':
                 return { ...item, valid: isValidPosition(value) };
-            case 'fen':
+            case 'fen': {
                 const fenResult = validateFenFormat(value);
                 return { ...item, valid: fenResult.success, error: fenResult.error };
-            case 'move':
+            }
+            case 'move': {
                 const moveResult = validateMove(value);
                 return { ...item, valid: moveResult.success, error: moveResult.error };
-            case 'config':
+            }
+            case 'config': {
                 const configResult = validateConfig(value);
                 return { ...item, valid: configResult.success, errors: configResult.errors };
+            }
             default:
                 return { ...item, valid: false, error: 'Unknown validation type' };
         }

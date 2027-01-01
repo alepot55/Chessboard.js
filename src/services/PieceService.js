@@ -1,5 +1,5 @@
 /**
- * Service for managing chess pieces and their operations
+ * The pieces on the page: their pictures, and the way from one position to the next
  * @module services/PieceService
  * @since 2.0.0
  */
@@ -8,326 +8,248 @@ import Piece from '../components/Piece.js';
 import { PieceError, ValidationError } from '../errors/ChessboardError.js';
 import { ERROR_MESSAGES } from '../errors/messages.js';
 import { PIECE_TYPES, PIECE_COLORS } from '../constants/positions.js';
-import { DragOptimizations } from '../utils/cross-browser.js';
+import { APPEAR, LAND, LEAVE, play, prefersStillness, travel } from '../utils/motion.js';
 
-/**
- * Service responsible for piece management and operations
- * @class
- */
+/** One piece at a time, in "sequential" */
+const steps = (config) => (config.animationStyle === 'sequential' ? config.moveTime : config.simultaneousAnimationDelay);
+
 export class PieceService {
     /**
-     * Creates a new PieceService instance
      * @param {ChessboardConfig} config - Board configuration
      */
     constructor(config) {
         this.config = config;
+        this._running = null;
+        this._landing = [];
     }
 
     /**
-     * Gets the path to a piece asset
-     * @param {string} piece - Piece identifier (e.g., 'wK', 'bP')
-     * @returns {string} Path to piece asset
-     * @throws {ValidationError} When piecesPath configuration is invalid
+     * The address of the picture of a piece
+     * @param {string} piece - Type and colour: "qw"
+     * @returns {string}
+     * @throws {ValidationError} When piecesPath is of no use
      */
     getPiecePath(piece) {
         const { piecesPath } = this.config;
-
-        if (typeof piecesPath === 'string') {
-            return `${piecesPath}/${piece}.svg`;
-        } else if (typeof piecesPath === 'object' && piecesPath !== null) {
-            return piecesPath[piece];
-        } else if (typeof piecesPath === 'function') {
-            return piecesPath(piece);
-        } else {
-            throw new ValidationError(ERROR_MESSAGES.invalid_piecesPath, 'piecesPath', piecesPath);
-        }
+        if (typeof piecesPath === 'string') return `${piecesPath}/${piece}.svg`;
+        if (typeof piecesPath === 'function') return piecesPath(piece);
+        if (piecesPath && typeof piecesPath === 'object') return piecesPath[piece];
+        throw new ValidationError(ERROR_MESSAGES.invalid_piecesPath, 'piecesPath', piecesPath);
     }
 
     /**
-     * Converts various piece formats to a Piece instance
-     * @param {string|Piece} piece - Piece in various formats
-     * @returns {Piece} Piece instance
-     * @throws {PieceError} When piece format is invalid
+     * Makes a piece from its name
+     * @param {string|Piece} piece - "qw" or "wq"
+     * @returns {Piece}
+     * @throws {PieceError} When it is not the name of a piece
      */
     convertPiece(piece) {
-        if (piece instanceof Piece) {
-            return piece;
-        }
-
+        if (piece instanceof Piece) return piece;
         if (typeof piece === 'string' && piece.length === 2) {
-            const [first, second] = piece.split('');
-            let type, color;
-
-            // Check format: [type][color] (e.g., 'pw')
-            if (PIECE_TYPES.includes(first.toLowerCase()) && PIECE_COLORS.includes(second)) {
-                type = first.toLowerCase();
-                color = second;
+            const [a, b] = piece.toLowerCase();
+            // "bb" is a bishop either way
+            const [type, color] = PIECE_TYPES.includes(a) && PIECE_COLORS.includes(b) ? [a, b] : [b, a];
+            if (PIECE_TYPES.includes(type) && PIECE_COLORS.includes(color)) {
+                return new Piece(color, type, this.getPiecePath(type + color));
             }
-            // Check format: [color][type] (e.g., 'wP')
-            else if (PIECE_COLORS.includes(first) && PIECE_TYPES.includes(second.toLowerCase())) {
-                color = first;
-                type = second.toLowerCase();
-            } else {
-                throw new PieceError(ERROR_MESSAGES.invalid_piece + piece, piece);
-            }
-
-            const piecePath = this.getPiecePath(type + color);
-            return new Piece(color, type, piecePath);
         }
-
         throw new PieceError(ERROR_MESSAGES.invalid_piece + piece, piece);
     }
 
     /**
-     * Adds a piece to a square with optional fade-in animation
-     * @param {Square} square - Target square
-     * @param {Piece} piece - Piece to add
-     * @param {boolean} [fade=true] - Whether to fade in the piece
-     * @param {Function} dragFunction - Function to handle drag events
-     * @param {Function} [callback] - Callback when animation completes
-     */
-    addPieceOnSquare(square, piece, fade = true, dragFunction, callback) {
-        square.putPiece(piece);
-
-        if (dragFunction) {
-            piece.setDrag(dragFunction(square, piece));
-        }
-
-        if (fade) {
-            const appearanceStyle = this.config.appearanceStyle || 'fade';
-            const duration = this.config.appearanceTime || this.config.fadeTime || 200;
-
-            if (duration > 0 && appearanceStyle !== 'instant') {
-                piece.appearAnimate(appearanceStyle, duration, () => {
-                    piece.visible();
-                    if (callback) callback();
-                });
-            } else {
-                piece.visible();
-                if (callback) callback();
-            }
-        } else {
-            piece.visible();
-            if (callback) callback();
-        }
-    }
-
-    /**
-     * Removes a piece from a square with configurable capture animation
-     * @param {Square} square - Source square
-     * @param {boolean} [animate=true] - Whether to animate the removal
-     * @param {Function} [callback] - Callback when animation completes
-     * @returns {Piece} The removed piece
-     * @throws {PieceError} When square has no piece to remove
-     */
-    removePieceFromSquare(square, animate = true, callback) {
-        square.check();
-
-        const piece = square.piece;
-        if (!piece) {
-            if (callback) callback();
-            return null;
-        }
-
-        // Always remove piece reference synchronously to prevent stale state
-        // when a new update starts before the animation completes
-        square.piece = null;
-
-        const captureStyle = this.config.captureStyle || 'fade';
-        const duration = this.config.captureTime || this.config.fadeTime || 200;
-
-        if (animate && duration > 0) {
-            // Animate visual element, then destroy
-            piece.captureAnimate(captureStyle, duration, () => {
-                piece.destroy();
-                if (callback) callback();
-            });
-        } else {
-            piece.destroy();
-            if (callback) callback();
-        }
-
-        return piece;
-    }
-
-    /**
-     * Moves a piece to a new position with animation
-     * @param {Piece} piece - Piece to move
-     * @param {Square} targetSquare - Target square
-     * @param {number} duration - Animation duration
-     * @param {Function} [callback] - Callback function when animation completes
-     */
-    movePiece(piece, targetSquare, duration, callback) {
-        if (!piece) {
-            console.warn('PieceService.movePiece: piece is null, skipping animation');
-            if (callback) callback();
-            return;
-        }
-
-        // Build movement options from config
-        const moveOptions = {
-            style: this.config.moveStyle || 'slide',
-            easing: this.config.moveEasing || this.config.moveAnimation || 'ease',
-            arcHeight: this.config.moveArcHeight || 0.3,
-            landingEffect: this.config.landingEffect || 'none',
-            landingDuration: this.config.landingDuration || 150
-        };
-
-        piece.translate(
-            targetSquare,
-            duration,
-            this._getTransitionTimingFunction(),
-            this.config.moveAnimation,
-            callback,
-            moveOptions
-        );
-    }
-
-    /**
-     * Handles piece translation with optional capture
-     * @param {Move} move - Move object containing from/to squares and piece
-     * @param {boolean} removeTarget - Whether to remove piece from target square
-     * @param {boolean} animate - Whether to animate the move
-     * @param {Function} [dragFunction] - Function to create drag handlers
-     * @param {Function} [callback] - Callback function when complete
-     */
-    translatePiece(move, removeTarget, animate, dragFunction = null, callback = null) {
-        if (!move.piece || !move.piece.element) {
-            console.warn('PieceService.translatePiece: move.piece or element is null, skipping translation');
-            if (callback) callback();
-            return;
-        }
-
-        if (removeTarget) {
-            // Deselect the captured piece before removing it
-            move.to.deselect();
-            this.removePieceFromSquare(move.to, false);
-        }
-
-        const changeSquareCallback = () => {
-            // If piece element was destroyed (e.g., by a newer update), skip
-            if (!move.piece.element || !move.piece.element.parentNode) {
-                if (callback) callback();
-                return;
-            }
-
-            // Check if piece still exists and is on the source square
-            if (move.from.piece === move.piece) {
-                move.from.removePiece(true); // Preserve the piece when moving
-            }
-
-            // Only put piece if destination square doesn't already have it
-            if (move.to.piece !== move.piece) {
-                move.to.putPiece(move.piece);
-
-                // Re-attach drag handler if provided
-                if (dragFunction && this.config.draggable && move.piece.element) {
-                    move.piece.setDrag(dragFunction(move.to, move.piece));
-                }
-            }
-
-            if (callback) callback();
-        };
-
-        // Check if piece is currently being dragged
-        const isDragging = move.piece.element.classList.contains('dragging');
-
-        if (isDragging) {
-            // If piece is being dragged, don't animate - just move it immediately
-            // The piece is already visually in the correct position from the drag
-            changeSquareCallback();
-        } else {
-            // Normal animation
-            const duration = animate ? this.config.moveTime : 0;
-            this.movePiece(move.piece, move.to, duration, changeSquareCallback);
-        }
-    }
-
-    /**
-     * Snaps a piece back to its original position
-     * @param {Square} square - Square containing the piece
-     * @param {boolean} [animate=true] - Whether to animate the snapback
-     */
-    snapbackPiece(square, animate = true) {
-        if (!square || !square.piece) {
-            return;
-        }
-        const piece = square.piece;
-        const duration = animate ? this.config.snapbackTime : 0;
-        piece.translate(
-            square,
-            duration,
-            this._getTransitionTimingFunction(),
-            this.config.snapbackAnimation
-        );
-    }
-
-    /**
-     * Centers a piece in its square with animation (after successful drop)
-     * @param {Square} square - Square containing the piece to center
-     * @param {boolean} animate - Whether to animate the centering
-     */
-    centerPiece(square, animate = true) {
-        if (!square || !square.piece) {
-            return;
-        }
-        const piece = square.piece;
-        const duration = animate ? this.config.dropCenterTime : 0;
-        piece.translate(
-            square,
-            duration,
-            this._getTransitionTimingFunction(),
-            this.config.dropCenterAnimation,
-            () => {
-                // After animation, reset all drag-related styles
-                if (!piece.element) return;
-                piece.element.style.position = '';
-                piece.element.style.left = '';
-                piece.element.style.top = '';
-                piece.element.style.transform = '';
-                piece.element.style.zIndex = '';
-                // Remove inline dimensions set during drag
-                piece.element.style.width = '';
-                piece.element.style.height = '';
-                // Remove dragging class
-                piece.element.classList.remove('dragging');
-                
-                // Clean up drag optimizations that might interfere with click
-                DragOptimizations.cleanupAfterDrag(piece.element);
-            }
-        );
-    }
-
-    /**
-     * Gets the transition timing function for animations
+     * What has to change for the squares to show a position
      * @private
-     * @returns {Function} Timing function
+     * @param {Square[]} squares
+     * @param {function(string): string|null} wanted - The piece a square must have, as "wq"
+     * @param {{ from: string, to: string }} [lead] - The move that was played, when it was one
      */
-    _getTransitionTimingFunction() {
-        return (elapsed, duration, type = 'ease') => {
-            const x = elapsed / duration;
+    _changes(squares, wanted, lead) {
+        const here = [];
+        const missing = [];
+        for (const square of squares) {
+            const has = square.piece ? square.piece.color + square.piece.type : null;
+            const want = wanted(square.id);
+            if (has === want) continue;
+            if (has) here.push({ square, key: has });
+            if (want) missing.push({ square, key: want });
+        }
 
-            switch (type) {
-                case 'linear':
-                    return x;
-                case 'ease':
-                    return (x ** 2) * (3 - 2 * x);
-                case 'ease-in':
-                    return x ** 2;
-                case 'ease-out':
-                    return -1 * (x - 1) ** 2 + 1;
-                case 'ease-in-out':
-                    return (x < 0.5) ? 2 * x ** 2 : 4 * x - 2 * x ** 2 - 1;
-                default:
-                    return x;
-            }
+        const moves = [];
+        const take = (from, to) => {
+            here.splice(here.indexOf(from), 1);
+            missing.splice(missing.indexOf(to), 1);
+            moves.push({ from: from.square, to: to.square, piece: from.square.piece, key: to.key });
         };
+
+        if (lead) {
+            const from = here.find(({ square }) => square.id === lead.from);
+            const to = missing.find(({ square }) => square.id === lead.to);
+            // A pawn that becomes something else is still the piece that moves
+            if (from && to && from.key[0] === to.key[0]) take(from, to);
+        }
+
+        // The nearest piece of the same kind is the one that went there
+        const pairs = [];
+        for (const from of here) {
+            for (const to of missing) {
+                if (from.key !== to.key) continue;
+                const distance = Math.abs(from.square.row - to.square.row) + Math.abs(from.square.col - to.square.col);
+                pairs.push({ from, to, distance });
+            }
+        }
+        pairs.sort((a, b) => a.distance - b.distance);
+        for (const { from, to } of pairs) {
+            if (here.includes(from) && missing.includes(to)) take(from, to);
+        }
+
+        return { moves, removals: here.map(({ square }) => square), additions: missing };
     }
 
     /**
-     * Cleans up resources
+     * Brings the squares to a position. When this returns every piece is on its square: only the movement is still to be seen
+     * @param {Object} drawing
+     * @param {Square[]} drawing.squares
+     * @param {function(string): string|null} drawing.wanted - The piece a square must have, as "wq"
+     * @param {HTMLElement} drawing.board
+     * @param {boolean} [drawing.animate]
+     * @param {boolean} [drawing.together] - All at once, not one after the other
+     * @param {{ from: string, to: string }} [drawing.lead] - The move that was played, when it was one
+     * @param {boolean} [drawing.dropped] - The piece of that move is already there: a hand carried it
+     * @param {function(): void} [drawing.done]
+     */
+    draw({ squares, wanted, board, animate = true, together = false, lead = null, dropped = false, done = null }) {
+        // What is still moving gets there now. This may play another move, so it comes before looking at the squares
+        this.finish();
+
+        const { config } = this;
+        const { moves, removals, additions } = this._changes(squares, wanted, lead);
+        const moving = animate && !prefersStillness();
+        const animations = [];
+        const leaving = [];
+        const travellers = [];
+        let index = 0;
+        let end = 0;
+        const run = (element, motion, duration, delay, fill) => {
+            if (duration <= 0) return;
+            end = Math.max(end, delay + duration);
+            const animation = play(element, motion, duration, delay, fill);
+            if (animation) animations.push(animation);
+        };
+        const delay = () => (together ? 0 : index++ * steps(config));
+
+        const moveTime = moving && config.moveStyle !== 'teleport' ? config.moveTime : 0;
+        const side = moveTime && moves.length ? board.offsetWidth / 8 : 0;
+        const turned = board.classList.contains('flipped') ? -1 : 1;
+
+        moves.forEach(({ from }) => from.removePiece(true));
+
+        // The captured piece goes while the other arrives
+        const captureTime = moving && config.captureStyle !== 'instant' ? config.captureTime : 0;
+        for (const square of removals) {
+            const { piece } = square;
+            square.piece = null;
+            const wait = lead ? 0 : delay();
+            if (!captureTime) {
+                piece.destroy();
+                continue;
+            }
+            // No longer a piece of the position, for who counts them on the page
+            piece.element.className = 'leaving';
+            leaving.push(piece);
+            run(piece.element, LEAVE[config.captureStyle], captureTime, wait, 'both');
+        }
+
+        for (const { from, to, piece, key } of moves) {
+            const instant = dropped && lead && from.id === lead.from;
+            const time = instant ? 0 : moveTime;
+            const wait = instant ? 0 : delay();
+            const motion = side && time
+                ? travel(config.moveStyle, (from.col - to.col) * side * turned, (to.row - from.row) * side * turned, {
+                    easing: config.moveEasing,
+                    arcHeight: config.moveArcHeight
+                })
+                : null;
+
+            if (piece.color + piece.type === key) {
+                to.putPiece(piece);
+                piece.element.classList.add('moving');
+                run(piece.element, motion, time, wait);
+                travellers.push(piece);
+                continue;
+            }
+            // A promotion: the pawn gets there, and the new piece takes its place
+            const promoted = this.convertPiece(key);
+            to.putPiece(promoted);
+            if (time) {
+                piece.element.className = 'leaving moving';
+                to.element.appendChild(piece.element);
+                leaving.push(piece);
+                run(piece.element, motion, time, wait);
+                run(promoted.element, APPEAR.pulse, 300, wait + time);
+            } else {
+                piece.destroy();
+                if (moving) run(promoted.element, APPEAR.pulse, config.moveTime && 300, 0);
+            }
+        }
+
+        const appearanceTime = moving && config.appearanceStyle !== 'instant' ? config.appearanceTime : 0;
+        for (const { square, key } of additions) {
+            const piece = this.convertPiece(key);
+            square.putPiece(piece);
+            run(piece.element, APPEAR[config.appearanceStyle], appearanceTime, delay());
+        }
+
+        this._running = { animations, leaving, travellers, done, timer: null, land: moving && moveTime > 0 };
+        if (end > 0) {
+            this._running.timer = setTimeout(() => this.finish(true), end);
+        } else {
+            this.finish();
+        }
+    }
+
+    /**
+     * Ends the movement under way, wherever it is
+     * @param {boolean} [arrived=false] - It had its time: the pieces can land
+     */
+    finish(arrived = false) {
+        const running = this._running;
+        if (!running) return;
+        this._running = null;
+        clearTimeout(running.timer);
+        running.animations.forEach((animation) => animation.cancel());
+        running.leaving.forEach((piece) => piece.destroy());
+        running.travellers.forEach((piece) => {
+            piece.element?.classList.remove('moving');
+            if (arrived && running.land && piece.element) {
+                play(piece.element, LAND[this.config.landingEffect], this.config.landingDuration);
+            }
+        });
+        running.done?.();
+    }
+
+    /** @returns {boolean} Something is still moving */
+    isRunning() { return this._running !== null; }
+
+    /**
+     * Sends a piece that was carried away back to its square
+     * @param {Piece} piece
+     * @param {{ x: number, y: number }} offset - How far it is, in pixels
+     */
+    snapback(piece, { x, y }) {
+        if (!piece.element || prefersStillness() || !this.config.snapbackAnimation) return;
+        const { element } = piece;
+        element.classList.add('moving');
+        const animation = play(element, travel('slide', x, y, { easing: this.config.snapbackEasing || 'ease' }), this.config.snapbackTime);
+        const rest = () => element.classList.remove('moving');
+        if (animation) animation.onfinish = animation.oncancel = rest;
+        else rest();
+    }
+
+    /**
+     * Forgets the movement under way, and calls nobody
      */
     destroy() {
-        // Cleanup any cached pieces or references
+        if (this._running) this._running.done = null;
+        this.finish();
     }
 }

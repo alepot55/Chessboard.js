@@ -13,71 +13,33 @@ import {
     createChessboard,
     createChessboardFromTemplate
 } from './ChessboardFactory.js';
-import { logger } from '../utils/logger.js';
 
 /**
- * Main Chessboard factory function for backward compatibility
- * Supports both legacy and modern calling conventions
- * @param {string|Object} containerElm - Container element ID or configuration object
- * @param {Object} [config={}] - Configuration options (when first param is string)
- * @returns {ChessboardClass} Chessboard instance
+ * The two ways to make a board: with the options, or with the element and the options
+ * @param {Object|string|HTMLElement} target - The options, an id, or the element
+ * @param {Object} [config]
+ * @returns {Object} The options
  */
-function Chessboard(containerElm, config = {}) {
-    const factoryLogger = logger.child('ChessboardFactory');
-
-    try {
-        // If first parameter is an object, treat it as config
-        if (typeof containerElm === 'object' && containerElm !== null) {
-            factoryLogger.debug('Creating chessboard with config object');
-            return new ChessboardClass(containerElm);
-        }
-
-        // Otherwise, treat first parameter as element ID
-        if (typeof containerElm === 'string') {
-            factoryLogger.debug('Creating chessboard with element ID', { elementId: containerElm });
-            const fullConfig = { ...config, id: containerElm };
-            return new ChessboardClass(fullConfig);
-        }
-
-        throw new Error('Invalid parameters: first parameter must be string or object');
-    } catch (error) {
-        factoryLogger.error('Failed to create chessboard instance', { error });
-        throw error;
-    }
+function optionsOf(target, config = {}) {
+    if (typeof target === 'string' || target?.nodeType === 1) return { ...config, id: target };
+    if (typeof target === 'object' && target !== null) return target;
+    throw new Error('Invalid parameters: the first must be the options, an id or an element');
 }
 
 /**
- * Wrapper class that handles both calling conventions
- * Provides enhanced error handling and logging
- * @class
- * @extends ChessboardClass
+ * Makes a board, with `new` or without
+ * @param {Object|string|HTMLElement} target - The options, an id, or the element
+ * @param {Object} [config] - The options, when the first is not
+ * @returns {ChessboardClass}
  */
-class ChessboardWrapper extends ChessboardClass {
-    /**
-     * Creates a new ChessboardWrapper instance
-     * @param {string|Object} containerElm - Container element ID or configuration object
-     * @param {Object} [config={}] - Configuration options
-     */
-    constructor(containerElm, config = {}) {
-        const instanceLogger = logger.child('ChessboardWrapper');
+function Chessboard(target, config) {
+    return new ChessboardClass(optionsOf(target, config));
+}
 
-        try {
-            // If first parameter is an object, treat it as config
-            if (typeof containerElm === 'object' && containerElm !== null) {
-                instanceLogger.debug('Initializing with config object');
-                super(containerElm);
-            } else if (typeof containerElm === 'string') {
-                // Otherwise, treat first parameter as element ID
-                instanceLogger.debug('Initializing with element ID', { elementId: containerElm });
-                const fullConfig = { ...config, id: containerElm };
-                super(fullConfig);
-            } else {
-                throw new Error('Invalid constructor parameters');
-            }
-        } catch (error) {
-            instanceLogger.error('Failed to initialize ChessboardWrapper', { error });
-            throw error;
-        }
+/** The same as a class, to extend */
+class ChessboardWrapper extends ChessboardClass {
+    constructor(target, config) {
+        super(optionsOf(target, config));
     }
 }
 

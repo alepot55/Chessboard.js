@@ -48,11 +48,6 @@ const TRANSITION_FUNCTIONS = Object.freeze({
 });
 
 /**
- * Default configuration values
- * @constant
- * @type {Object}
- */
-/**
  * Flip mode options
  * @constant
  * @type {Object}
@@ -124,6 +119,11 @@ const DRAG_STYLES = Object.freeze({
     elastic: 'elastic'     // Slight elastic lag behind cursor
 });
 
+/**
+ * Default configuration values
+ * @constant
+ * @type {Object}
+ */
 const DEFAULT_CONFIG = Object.freeze({
     id: 'board',
     position: 'start',
@@ -136,7 +136,14 @@ const DEFAULT_CONFIG = Object.freeze({
     clickable: true,
     movableColors: 'both',
     moveHighlight: true,
+    checkHighlight: false,
     overHighlight: true,
+    coordinates: false,
+    keyboard: 'auto',
+    labels: {},
+    rules: null,
+    drawable: false,
+    premove: false,
 
     // Movement configuration
     moveStyle: 'slide',          // 'slide', 'arc', 'hop', 'teleport', 'fade'
@@ -187,6 +194,8 @@ const DEFAULT_CONFIG = Object.freeze({
     onDragMove: () => true,
     onDrop: () => true,
     onSnapbackEnd: () => true,
+    onPremove: () => true,
+    onShapes: () => true,
     whiteSquare: '#f0d9b5',
     blackSquare: '#b58863',
     highlight: 'yellow',
@@ -196,7 +205,9 @@ const DEFAULT_CONFIG = Object.freeze({
     movedSquareBlack: '#e9e981',
     choiceSquare: 'white',
     coverSquare: 'black',
-    hintColor: '#ababaa'
+    hintColor: '#ababaa',
+    checkedSquare: '#e0442f',
+    premoveSquare: '#7f9fbf'
 });
 
 /** Options that a method of the board can change while it is up */
@@ -231,8 +242,7 @@ class ChessboardConfig {
         // Process and validate configuration
         this._processConfiguration(config);
 
-        // Set CSS properties
-        this._setCSSProperties(config);
+        this._collectColors(config);
 
         // Configure mode-specific settings
         this._configureModeSettings();
@@ -274,15 +284,20 @@ class ChessboardConfig {
      */
     _processConfiguration(config) {
         // Basic properties
-        this.id_div = config.id;
+        const element = config.id?.nodeType === 1 ? config.id : null;
+        this.container = element;
+        this.id_div = element ? element.id : config.id || config.id_div;
         this.position = config.position;
-        this.orientation = config.orientation;
+        this.orientation = this._side(config.orientation);
         this.mode = config.mode;
         this.flipMode = this._validateFlipMode(config.flipMode);
         this.dropOffBoard = config.dropOffBoard;
         this.size = config.size;
-        this.movableColors = config.movableColors;
+        this.movableColors = this._side(config.movableColors);
         this.piecesPath = config.piecesPath;
+
+        this.labels = config.labels || {};
+        this.rules = this._setRules(config.rules);
 
         // Event handlers
         this.onMove = this._validateCallback(config.onMove);
@@ -292,6 +307,8 @@ class ChessboardConfig {
         this.onDragMove = this._validateCallback(config.onDragMove);
         this.onDrop = this._validateCallback(config.onDrop);
         this.onSnapbackEnd = this._validateCallback(config.onSnapbackEnd);
+        this.onPremove = this._validateCallback(config.onPremove);
+        this.onShapes = this._validateCallback(config.onShapes);
 
         // Animation properties (legacy)
         this.moveAnimation = this._setTransitionFunction(config.moveAnimation);
@@ -320,6 +337,11 @@ class ChessboardConfig {
         this.draggable = this._setBoolean(config.draggable);
         this.moveHighlight = this._setBoolean(config.moveHighlight);
         this.overHighlight = this._setBoolean(config.overHighlight);
+        this.checkHighlight = this._setBoolean(config.checkHighlight);
+        this.coordinates = this._setBoolean(config.coordinates);
+        this.drawable = this._setBoolean(config.drawable);
+        this.premove = this._setBoolean(config.premove);
+        this.keyboard = config.keyboard === 'auto' ? 'auto' : this._setBoolean(config.keyboard);
 
         // Timing properties
         this.moveTime = this._setTime(config.moveTime);
@@ -333,13 +355,14 @@ class ChessboardConfig {
     }
 
     /**
-     * Sets CSS custom properties
+     * The colours, under the names the stylesheet calls them by
      * @private
      * @param {Object} config - Configuration object
      */
-    _setCSSProperties(config) {
-        const cssProperties = {
-            pieceRatio: config.ratio,
+    _collectColors(config) {
+        this.ratio = config.ratio;
+        this.colors = {
+            pieceRatio: String(config.ratio),
             whiteSquare: config.whiteSquare,
             blackSquare: config.blackSquare,
             highlightSquare: config.highlight,
@@ -349,12 +372,26 @@ class ChessboardConfig {
             movedSquareBlack: config.movedSquareBlack,
             choiceSquare: config.choiceSquare,
             coverSquare: config.coverSquare,
-            hintColor: config.hintColor
+            hintColor: config.hintColor,
+            checkedSquare: config.checkedSquare,
+            premoveSquare: config.premoveSquare
         };
+    }
 
-        Object.entries(cssProperties).forEach(([property, value]) => {
-            this._setCSSProperty(property, value);
+    /** Gives the colours to the whole page. Each board has its own besides */
+    setRootProperties() {
+        if (typeof document === 'undefined') return;
+        Object.entries(this.colors).forEach(([name, value]) => {
+            document.documentElement.style.setProperty(`--${name}`, value);
         });
+    }
+
+    /**
+     * "white" and "black" are the long names of "w" and "b"
+     * @private
+     */
+    _side(side) {
+        return { white: 'w', black: 'b' }[side] || side;
     }
 
     /**
@@ -523,22 +560,6 @@ class ChessboardConfig {
     }
 
     /**
-     * Sets a CSS custom property
-     * @private
-     * @param {string} property - Property name
-     * @param {string} value - Property value
-     */
-    _setCSSProperty(property, value) {
-        try {
-            if (typeof document !== 'undefined' && document.documentElement) {
-                document.documentElement.style.setProperty(`--${property}`, value);
-            }
-        } catch (error) {
-            console.warn(`Failed to set CSS property ${property}:`, error.message);
-        }
-    }
-
-    /**
      * Sets orientation with validation
      * @param {string} orientation - Orientation value
      * @returns {ChessboardConfig} This instance for chaining
@@ -592,6 +613,16 @@ class ChessboardConfig {
     }
 
     /**
+     * The game that is played: nothing for chess, or a class of `@alepot55/chessboardjs/variants`
+     * @private
+     */
+    _setRules(rules) {
+        if (rules === null || rules === undefined) return null;
+        if (typeof rules === 'function' && typeof rules.prototype?.moves === 'function') return rules;
+        throw new ConfigurationError(`rules must be a class such as Atomic, from "@alepot55/chessboardjs/variants", not ${JSON.stringify(rules) ?? typeof rules}`, 'rules', rules);
+    }
+
+    /**
      * Validates and sets transition function
      * @private
      * @param {string|boolean|null} value - Transition function value
@@ -636,6 +667,13 @@ class ChessboardConfig {
             movableColors: this.movableColors,
             moveHighlight: this.moveHighlight,
             overHighlight: this.overHighlight,
+            checkHighlight: this.checkHighlight,
+            coordinates: this.coordinates,
+            keyboard: this.keyboard,
+            labels: this.labels,
+            rules: this.rules,
+            drawable: this.drawable,
+            premove: this.premove,
             // Movement configuration
             moveStyle: this.moveStyle,
             moveEasing: this.moveEasing,
@@ -683,7 +721,7 @@ class ChessboardConfig {
         for (const key of CHANGED_BY_METHODS) current[key] = this[key];
 
         // All or nothing: an invalid value throws here and leaves this configuration as it was
-        const next = new ChessboardConfig({ ...this._settings, ...current, ...updates, id: this.id_div });
+        const next = new ChessboardConfig({ ...this._settings, ...current, ...updates, id: this.container || this.id_div });
         this._validationService.destroy();
         Object.assign(this, next);
 

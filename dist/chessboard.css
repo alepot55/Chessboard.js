@@ -10,22 +10,51 @@
     --selectedSquareBlack: #ababaa;
     --movedSquareBlack: #e9e981;
     --movedSquareWhite: #f1f1a0;
+    --checkedSquare: #e0442f;
+    --premoveSquare: #7f9fbf;
     --choiceSquare: white;
     --coverSquare: black;
     --hintColor: #ababaa;
 }
 
+/* Each board has its own. The script gives them as --cb-name, and :where() weighs nothing: a rule of the page that
+   gives --name to the board wins, wherever it stands */
+:where(.board) {
+    --dimBoard: var(--cb-dimBoard, inherit);
+    --pieceRatio: var(--cb-pieceRatio, inherit);
+    --square-size: calc(var(--dimBoard) / 8);
+    --blackSquare: var(--cb-blackSquare, inherit);
+    --whiteSquare: var(--cb-whiteSquare, inherit);
+    --highlightSquare: var(--cb-highlightSquare, inherit);
+    --selectedSquareWhite: var(--cb-selectedSquareWhite, inherit);
+    --selectedSquareBlack: var(--cb-selectedSquareBlack, inherit);
+    --movedSquareBlack: var(--cb-movedSquareBlack, inherit);
+    --movedSquareWhite: var(--cb-movedSquareWhite, inherit);
+    --checkedSquare: var(--cb-checkedSquare, inherit);
+    --premoveSquare: var(--cb-premoveSquare, inherit);
+    --choiceSquare: var(--cb-choiceSquare, inherit);
+    --coverSquare: var(--cb-coverSquare, inherit);
+    --hintColor: var(--cb-hintColor, inherit);
+}
+
 .board {
+    position: relative;
     display: flex;
     flex-wrap: wrap;
     width: var(--dimBoard);
     height: var(--dimBoard);
-    /* Enable hardware acceleration for better performance */
+    /* A layer of its own, and the frame the pieces are placed in */
     transform: translateZ(0);
-    will-change: auto;
+    /* With the high contrast of the system the two colours of the squares must stay */
+    forced-color-adjust: none;
 }
 
-/* Flipped board - reverse visual order using flexbox */
+/* The rows are there for who listens to the board. They take no room */
+.board-row {
+    display: contents;
+}
+
+/* Black at the bottom: the squares stand in the other order, and the pieces are not turned */
 .board.flipped {
     flex-direction: row-reverse;
     flex-wrap: wrap-reverse;
@@ -37,52 +66,7 @@
     display: flex;
     justify-content: center;
     align-items: center;
-}
-
-.piece {
-    position: absolute;
-    z-index: 10;
-    width: calc(var(--square-size) * var(--pieceRatio));
-    height: calc(var(--square-size) * var(--pieceRatio));
-
-    /* No selection */
-    -webkit-user-select: none;
-    /* Safari */
-    -moz-user-select: none;
-    /* Firefox */
-    -ms-user-select: none;
-    /* IE10+/Edge */
-    user-select: none;
-    /* Standard */
-
-    /* Animation optimization */
-    transform-origin: center center;
-    backface-visibility: hidden;
-}
-
-/* During drag, enable GPU acceleration */
-.piece.dragging {
-    will-change: transform;
-    z-index: 100;
-}
-
-.choicable {
-    z-index: 50;
-}
-
-.hint {
-    background: var(--hintColor);
-    width: calc(calc(var(--dimBoard) / 8) / 3.5);
-    height: calc(calc(var(--dimBoard) / 8) / 3.5);
-    position: absolute;
-    z-index: 5;
-    border-radius: 50%;
-    opacity: 0.8;
-}
-
-.catchable {
-    width: calc(calc(var(--dimBoard) / 8) * 0.9);
-    height: calc(calc(var(--dimBoard) / 8) * 0.9);
+    -webkit-tap-highlight-color: transparent;
 }
 
 .blackSquare {
@@ -93,14 +77,6 @@
     background: var(--whiteSquare);
 }
 
-.selectedSquareWhite {
-    background: var(--selectedSquareWhite);
-}
-
-.selectedSquareBlack {
-    background: var(--selectedSquareBlack);
-}
-
 .movedSquareBlack {
     background: var(--movedSquareBlack);
 }
@@ -109,135 +85,145 @@
     background: var(--movedSquareWhite);
 }
 
-.choice {
-    background: var(--choiceSquare);
-    z-index: 30;
+.premoved {
+    background: var(--premoveSquare);
 }
 
-.cover {
-    background: var(--coverSquare);
-    opacity: 0.5;
-    z-index: 25;
+.checkedSquare {
+    background: var(--checkedSquare);
+}
+
+.selectedSquareWhite {
+    background: var(--selectedSquareWhite);
+}
+
+.selectedSquareBlack {
+    background: var(--selectedSquareBlack);
 }
 
 .highlighted {
     box-shadow: inset 0 0 10px var(--highlightSquare);
 }
 
-/* Note: Flexbox-based flip is instant by design for best UX.
-   No CSS transform on board means pieces can animate freely without conflict. *//* Piece-specific styles */
-.piece {
-  position: absolute;
-  cursor: pointer;
-  /* Solo transizioni specifiche, non "all" */
-  transition: opacity var(--fade-time, 150ms) var(--fade-animation, ease);
-  z-index: 10;
-  /* Hint al browser per ottimizzazioni */
-  will-change: auto;
+/* Two rings, so that one of them is seen on any square */
+.board .square:focus-visible {
+    outline: calc(var(--square-size) * 0.05) solid #000;
+    outline-offset: calc(var(--square-size) * -0.05);
+    box-shadow: inset 0 0 0 calc(var(--square-size) * 0.09) #fff;
 }
 
+.hint {
+    background: var(--hintColor);
+    width: calc(var(--square-size) / 3.5);
+    height: calc(var(--square-size) / 3.5);
+    position: absolute;
+    z-index: 5;
+    border-radius: 50%;
+    opacity: 0.8;
+    pointer-events: none;
+}
+
+.catchable {
+    width: calc(var(--square-size) * 0.9);
+    height: calc(var(--square-size) * 0.9);
+}
+
+.choice {
+    background: var(--choiceSquare);
+    position: absolute;
+    z-index: 30;
+}
+
+.cover {
+    background: var(--coverSquare);
+    position: absolute;
+    opacity: 0.5;
+    z-index: 25;
+}
+
+.shapes {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    z-index: 22;
+    opacity: 0.75;
+    pointer-events: none;
+}
+
+/* The coordinates, on the two edges the board is seen from */
+.board.coordinates .square::before,
+.board.coordinates .square::after {
+    position: absolute;
+    z-index: 1;
+    width: calc(var(--square-size) * 0.9);
+    height: calc(var(--square-size) * 0.94);
+    font: 600 calc(var(--square-size) * 0.19) / 1 system-ui, sans-serif;
+    pointer-events: none;
+}
+
+.board.coordinates .whiteSquare::before,
+.board.coordinates .whiteSquare::after {
+    color: var(--blackSquare);
+}
+
+.board.coordinates .blackSquare::before,
+.board.coordinates .blackSquare::after {
+    color: var(--whiteSquare);
+}
+
+.board.coordinates:not(.flipped) .square[data-square^='a']::before,
+.board.coordinates.flipped .square[data-square^='h']::before {
+    content: attr(data-rank);
+    text-align: left;
+}
+
+.board.coordinates:not(.flipped) .square[data-square$='1']::after,
+.board.coordinates.flipped .square[data-square$='8']::after {
+    content: attr(data-file);
+    display: flex;
+    justify-content: flex-end;
+    align-items: flex-end;
+}
+
+.piece,
+.leaving {
+    position: absolute;
+    z-index: 10;
+    width: calc(var(--square-size) * var(--pieceRatio));
+    height: calc(var(--square-size) * var(--pieceRatio));
+    cursor: pointer;
+    transform-origin: center;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-user-drag: none;
+    -webkit-touch-callout: none;
+}
+
+/* Captured, or a pawn that has become something else: on its way out */
+.leaving {
+    z-index: 9;
+    pointer-events: none;
+}
+
+.piece.moving,
+.leaving.moving {
+    z-index: 20;
+}
+
+.choice .piece {
+    z-index: 50;
+}
+
+/* It follows the hand, and what is under it can be seen */
 .piece.dragging {
-  z-index: 100;
-  /* Disabilita completamente le transizioni durante il drag */
-  transition: none !important;
-  /* Hint per ottimizzazione durante drag */
-  will-change: left, top, transform;
-  /* Mantiene le dimensioni originali del pezzo durante il drag */
-  width: calc(var(--square-size) * var(--pieceRatio)) !important;
-  height: calc(var(--square-size) * var(--pieceRatio)) !important;
-  /* Assicura che il pezzo mantenga le proporzioni corrette */
-  box-sizing: border-box;
+    z-index: 100;
+    cursor: grabbing;
+    pointer-events: none;
+    will-change: transform;
 }
 
-.piece.fading {
-  opacity: 0;
-  transition: opacity var(--fade-time, 150ms) var(--fade-animation, ease);
-}
-
-.piece.moving {
-  /* Solo transizione per transform, non position */
-  transition: transform var(--move-time, 200ms) var(--move-animation, ease);
-}
-
-/* Piece replacement during promotion - no transitions to avoid flickering */
-.piece.replacing {
-  transition: none !important;
-  opacity: 1;
-  transform: none;
-}
-
-/* Piece transformation during promotion - smooth scaling animation */
-.piece.transforming {
-  transition: none !important;
-  transform-origin: center center;
-  will-change: transform, opacity;
-  z-index: 50;
-}
-
-/* Subtle bounce effect after transformation */
-.piece.transform-complete {
-  animation: transformBounce 0.4s ease-out;
-}
-
-@keyframes transformBounce {
-  0% { transform: scale(1); }
-  50% { transform: scale(1.1); }
-  100% { transform: scale(1); }
-}
-
-/* Piece sizing */
-.piece img {
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-  /* Previene conflitti di drag dell'immagine */
-  pointer-events: none;
-  /* Migliore rendering */
-  image-rendering: crisp-edges;
-}
-/* Animation styles */
-@keyframes fadeIn {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
-
-@keyframes fadeOut {
-  from { opacity: 1; }
-  to { opacity: 0; }
-}
-
-@keyframes slideIn {
-  from { transform: translateY(-10px); opacity: 0; }
-  to { transform: translateY(0); opacity: 1; }
-}
-
-@keyframes bounce {
-  0%, 20%, 53%, 80%, 100% {
-    transform: translate3d(0, 0, 0);
-  }
-  40%, 43% {
-    transform: translate3d(0, -5px, 0);
-  }
-  70% {
-    transform: translate3d(0, -3px, 0);
-  }
-  90% {
-    transform: translate3d(0, -1px, 0);
-  }
-}
-
-.fade-in {
-  animation: fadeIn var(--fade-time, 150ms) var(--fade-animation, ease);
-}
-
-.fade-out {
-  animation: fadeOut var(--fade-time, 150ms) var(--fade-animation, ease);
-}
-
-.slide-in {
-  animation: slideIn var(--fade-time, 150ms) var(--fade-animation, ease);
-}
-
-.bounce {
-  animation: bounce 1s ease;
+/* A finger on a piece that can move carries it. Anywhere else it scrolls the page */
+.square.movable > .piece {
+    touch-action: none;
 }

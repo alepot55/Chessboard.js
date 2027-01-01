@@ -5,7 +5,7 @@
  */
 
 import Move from '../components/Move.js';
-import { MoveError, ValidationError } from '../errors/ChessboardError.js';
+import { MoveError } from '../errors/ChessboardError.js';
 import { ERROR_MESSAGES } from '../errors/messages.js';
 import { PROMOTION_PIECES } from '../constants/positions.js';
 
@@ -24,15 +24,6 @@ export class MoveService {
         this.positionService = positionService;
         this._movesCache = new Map();
         this._cacheTimeout = null;
-        
-        // Add debouncing for promotion checks to prevent duplicates
-        this._lastPromotionCheck = null;
-        this._lastPromotionResult = null;
-        this._promotionCheckTimeout = null;
-        
-        // Track recently processed moves to prevent duplicates
-        this._recentMoves = new Set();
-        this._recentMovesTimeout = null;
     }
 
     /**
@@ -206,259 +197,80 @@ export class MoveService {
     }
 
     /**
-     * Checks if a move requires promotion
+     * Checks if a move needs to know what a pawn becomes
      * @param {Move} move - Move to check
      * @returns {boolean} True if promotion is required
      */
     requiresPromotion(move) {
-        const moveKey = `${move.from.id}->${move.to.id}`;
-
-        // Track recently processed moves - return cached result for duplicates
-        const now = Date.now();
-        if (this._recentMoves.has(moveKey) &&
-            this._lastPromotionCheck === moveKey &&
-            this._lastPromotionResult !== null) {
-            return this._lastPromotionResult;
-        }
-
-        // Debounce identical promotion checks within 100ms
-        if (this._lastPromotionCheck === moveKey &&
-            this._lastPromotionResult !== null &&
-            now - this._lastPromotionTime < 100) {
-            return this._lastPromotionResult;
-        }
-        
-        // Add to recent moves set
-        this._recentMoves.add(moveKey);
-        
-        const result = this._doRequiresPromotion(move);
-        
-        // Cache the result
-        this._lastPromotionCheck = moveKey;
-        this._lastPromotionResult = result;
-        this._lastPromotionTime = now;
-        
-        // Clear caches after delays
-        if (this._promotionCheckTimeout) {
-            clearTimeout(this._promotionCheckTimeout);
-        }
-        this._promotionCheckTimeout = setTimeout(() => {
-            this._lastPromotionCheck = null;
-            this._lastPromotionResult = null;
-        }, 500);
-        
-        if (this._recentMovesTimeout) {
-            clearTimeout(this._recentMovesTimeout);
-        }
-        this._recentMovesTimeout = setTimeout(() => {
-            this._recentMoves.clear();
-        }, 1000); // Clear recent moves after 1 second
-        
-        return result;
+        if (!this.config.onlyLegalMoves || !move.from.piece || move.from.piece.type !== 'p') return false;
+        if (move.to.row !== 1 && move.to.row !== 8) return false;
+        return this.getCachedLegalMoves(move.from).some(({ to, promotion }) => to === move.to.id && promotion);
     }
 
     /**
-     * Internal promotion check logic
-     * @private
-     * @param {Move} move - Move to check
-     * @returns {boolean} True if promotion is required
-     */
-    _doRequiresPromotion(move) {
-        if (!this.config.onlyLegalMoves) {
-            return false;
-        }
-
-        const game = this.positionService.getGame();
-        if (!game) {
-            return false;
-        }
-
-        const piece = game.get(move.from.id);
-        if (!piece || piece.type !== 'p') {
-            return false;
-        }
-
-        const targetRank = move.to.row;
-        if (targetRank !== 1 && targetRank !== 8) {
-            return false;
-        }
-
-        // Validate pawn move
-        if (!this._isPawnMoveValid(move.from, move.to, piece.color)) {
-            return false;
-        }
-
-        // Check if it's a legal move
-        const legalMoves = game.moves({ square: move.from.id, verbose: true });
-        const matchingMove = legalMoves.find(m => m.to === move.to.id);
-
-        if (!matchingMove) {
-            return false;
-        }
-
-        // Promotion is required if move has promotion flag or reaches promotion rank
-        return matchingMove.flags.includes('p') ||
-               (piece.color === 'w' && targetRank === 8) ||
-               (piece.color === 'b' && targetRank === 1);
-    }
-
-    /**
-     * Validates if a pawn move is theoretically possible
-     * @private
-     * @param {Square} from - Source square
-     * @param {Square} to - Target square
-     * @param {string} color - Pawn color ('w' or 'b')
-     * @returns {boolean} True if the move is valid for a pawn
-     */
-    _isPawnMoveValid(from, to, color) {
-        const fromRank = from.row;
-        const toRank = to.row;
-        const fromFile = from.col;
-        const toFile = to.col;
-
-        const direction = color === 'w' ? 1 : -1;
-        const rankDiff = toRank - fromRank;
-        const fileDiff = Math.abs(toFile - fromFile);
-
-        // Pawn can only move forward
-        if (rankDiff * direction <= 0) {
-            return false;
-        }
-
-        // Pawn can only move 1-2 ranks
-        if (Math.abs(rankDiff) > 2) {
-            return false;
-        }
-
-        // If moving 2 ranks, must be from starting position
-        if (Math.abs(rankDiff) === 2) {
-            const startingRank = color === 'w' ? 2 : 7;
-            if (fromRank !== startingRank) {
-                return false;
-            }
-        }
-
-        // Pawn can only move to adjacent files or same file
-        if (fileDiff > 1) {
-            return false;
-        }
-
-        return true;
-    }
-
-    /**
-     * Handles promotion UI setup
+     * Lays the pieces a pawn can become over the squares, and a cover over the others
      * @param {Move} move - Move requiring promotion
      * @param {Object} squares - All board squares
-     * @param {Function} onPromotionSelect - Callback when promotion piece is selected
-     * @param {Function} onPromotionCancel - Callback when promotion is cancelled
-     * @returns {boolean} True if promotion UI was set up
+     * @param {Function} onSelect - Called with the type of the piece
+     * @param {Function} onCancel - Called when another square is pressed
+     * @returns {Object.<string, string>|false} Which piece is on which square
      */
-    setupPromotion(move, squares, onPromotionSelect, onPromotionCancel) {
+    setupPromotion(move, squares, onSelect, onCancel) {
         if (!this.requiresPromotion(move)) return false;
-        
-        // Check if position service and game are available
-        if (!this.positionService || !this.positionService.getGame()) {
-            return false;
-        }
-        
-        const game = this.positionService.getGame();
-        const piece = game.get(move.from.id);
-        const targetSquare = move.to;
-        
-        // Clear any existing promotion UI
-        Object.values(squares).forEach(square => {
-            square.removePromotion();
-            square.removeCover();
-        });
-        
-        // Always show promotion choices in a column
-        this._showPromotionInColumn(targetSquare, piece, squares, onPromotionSelect, onPromotionCancel);
-        
-        return true;
-    }
-    
-    /**
-     * Shows promotion choices in a column
-     * @private
-     */
-    _showPromotionInColumn(targetSquare, piece, squares, onPromotionSelect, onPromotionCancel) {
-        // Set up promotion choices starting from border row
-        PROMOTION_PIECES.forEach((pieceType, index) => {
-            const choiceSquare = this._findPromotionSquare(targetSquare, index, squares);
 
-            if (choiceSquare) {
-                const pieceId = pieceType + piece.color;
-                const piecePath = this._getPiecePathForPromotion(pieceId);
-
-                choiceSquare.putPromotion(piecePath, () => {
-                    onPromotionSelect(pieceType);
-                });
-            }
-        });
-        
-        // Set up cover squares (for cancellation)
-        Object.values(squares).forEach(square => {
-            if (!square.hasPromotion()) {
-                square.putCover(() => {
-                    onPromotionCancel();
-                });
-            }
-        });
-        
-        return true;
-    }
-
-    /**
-     * Finds the appropriate square for a promotion piece
-     * @private
-     * @param {Square} targetSquare - Target square of the promotion move
-     * @param {number} distance - Distance from target square
-     * @param {Object} squares - All board squares
-     * @returns {Square|null} Square for promotion piece or null
-     */
-    _findPromotionSquare(targetSquare, index, squares) {
-        const col = targetSquare.col;
-        const baseRow = targetSquare.row;
-
-        // Calculate row based on index and promotion direction
-        let row;
-        if (baseRow === 8) {
-            row = 8 - index;
-        } else if (baseRow === 1) {
-            row = 1 + index;
-        } else {
-            return null;
-        }
-
-        if (row < 1 || row > 8) {
-            return null;
-        }
-
-        // Find square by row/col
-        for (const square of Object.values(squares)) {
-            if (square.col === col && square.row === row) {
-                return square;
-            }
-        }
-
-        return null;
-    }
-
-    /**
-     * Gets piece path for promotion UI
-     * @private
-     * @param {string} pieceId - Piece identifier
-     * @returns {string} Path to piece asset
-     */
-    _getPiecePathForPromotion(pieceId) {
         const { piecesPath } = this.config;
-        
-        if (typeof piecesPath === 'string') {
-            return `${piecesPath}/${pieceId}.svg`;
+        const { color } = move.from.piece;
+        const file = move.to.id[0];
+        const choices = {};
+        (this.config.rules?.promotions || PROMOTION_PIECES).forEach((kind, i) => {
+            const id = file + (move.to.row === 8 ? 8 - i : 1 + i);
+            const piece = kind + color;
+            const path = typeof piecesPath === 'function' ? piecesPath(piece)
+                : typeof piecesPath === 'string' ? `${piecesPath}/${piece}.svg` : piecesPath[piece];
+            choices[id] = kind;
+            squares[id].putPromotion(path, () => onSelect(kind));
+        });
+        Object.values(squares).forEach((square) => {
+            if (!choices[square.id]) square.putCover(onCancel);
+        });
+        return choices;
+    }
+
+    /**
+     * Where a piece could go if it were its turn and the others were out of the way. What it can really do is known
+     * only when the other side has moved
+     * @param {Square} square - Square of the piece
+     * @returns {string[]}
+     */
+    premoves(square) {
+        const { type, color } = square.piece;
+        const forward = color === 'w' ? 1 : -1;
+        const home = color === 'w' ? 1 : 8;
+        const rights = type === 'k' && square.id === `e${home}` ? this.positionService.getGame().getCastlingRights(color) : {};
+        const reaches = (row, col) => {
+            const up = row - square.row;
+            const right = col - square.col;
+            const [far, near] = [Math.max(Math.abs(up), Math.abs(right)), Math.min(Math.abs(up), Math.abs(right))];
+            const straight = near === 0;
+            const slanted = near === far;
+            switch (type) {
+                case 'p':
+                    return (up === forward && Math.abs(right) <= 1)
+                        || (up === 2 * forward && right === 0 && square.row === home + forward);
+                case 'n': return far === 2 && near === 1;
+                case 'b': return slanted;
+                case 'r': return straight;
+                case 'q': return straight || slanted;
+                default: return far === 1 || (up === 0 && ((right === 2 && rights.k) || (right === -2 && rights.q)));
+            }
+        };
+        const found = [];
+        for (let row = 1; row <= 8; row++) {
+            for (let col = 1; col <= 8; col++) {
+                if ((row !== square.row || col !== square.col) && reaches(row, col)) found.push('abcdefgh'[col - 1] + row);
+            }
         }
-        
-        return typeof piecesPath === 'function' ? piecesPath(pieceId) : piecesPath[pieceId];
+        return found;
     }
 
     /**

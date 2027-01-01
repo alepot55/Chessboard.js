@@ -23,7 +23,7 @@ class Move {
     check() {
         if (this.piece === null) return false;
         if (!(this.piece instanceof Piece)) return false;
-        if (['q', 'r', 'b', 'n', null].indexOf(this.promotion) === -1) return false;
+        if (['q', 'r', 'b', 'n', 'k', null].indexOf(this.promotion) === -1) return false;
         if (!(this.from instanceof Square)) return false;
         if (!(this.to instanceof Square)) return false;
         if (!this.to) return false;
